@@ -1,0 +1,49 @@
+{
+  "id": "/",
+  "name": "brew.it.again() — while not perfect: brew.it.again();",
+  "short_name": "brew.it.again()",
+  "description": "Prepara, compara, cambia variables y encuentra tu receta de café ideal.",
+  "lang": "es-CL",
+  "start_url": "/inicio?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "background_color": "#FAFAF7",
+  "theme_color": "#45654B",
+  "prefer_related_applications": false,
+  "categories": ["food", "lifestyle", "social"],
+  "icons": [
+    {
+      "src": "/icons/cafelog-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/cafelog-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/cafelog-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Registrar una taza",
+      "short_name": "Registrar",
+      "url": "/registrar?source=shortcut",
+      "icons": [{ "src": "/icons/cafelog-icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Explorar cafés",
+      "short_name": "Explorar",
+      "url": "/explorar?source=shortcut",
+      "icons": [{ "src": "/icons/cafelog-icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}

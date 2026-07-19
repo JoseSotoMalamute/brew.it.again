@@ -1,0 +1,10 @@
+import { ArrowRight, GitCompareArrows } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { Link, useParams } from 'react-router-dom'
+import { Page } from '@/components/layout/Page'
+import { Card } from '@/components/ui/card'
+import { diffRecipeVersions } from '@/features/recipes'
+import { getRecipe, listRecipeVersions } from '@/features/recipes/repository'
+
+export function RecipeHistoryPage() { const { recipeId = '' } = useParams(); const { data: recipe } = useQuery({ queryKey:['recipe',recipeId],queryFn:()=>getRecipe(recipeId) }); const { data: versions=[] } = useQuery({queryKey:['recipe-versions',recipeId],queryFn:()=>listRecipeVersions(recipeId)}); return <Page eyebrow="Historial" title={recipe?.title || 'Versiones'} description="Las versiones publicadas son inmutables. Restaurar una antigua crea una nueva basada en ella."><div className="grid gap-4">{versions.map((version,index)=>{const previous=versions[index+1],diff=previous?diffRecipeVersions(previous,version):[];return <Card className="p-5" key={version.id}><div className="flex items-start"><div><p className="text-xs font-extrabold uppercase tracking-[.15em] text-leaf">v{version.versionLabel||version.versionNumber} · {version.status||'experimental'}</p><h2 className="mt-2 text-lg font-extrabold">{version.changeSummary}</h2>{version.changeReason&&<p className="mt-1 text-sm text-soft">{version.changeReason}</p>}</div><Link className="ml-auto text-caramel" aria-label="Abrir versión" to={`/recetas/${recipeId}/versiones/${version.id}`}><ArrowRight/></Link></div>{diff.length>0&&<div className="mt-4 border-t border-espresso/10 pt-4"><p className="flex items-center gap-2 text-sm font-bold"><GitCompareArrows size={15}/> Cambios respecto de la anterior</p><ul className="mt-2 grid gap-1 text-sm text-soft">{diff.map(item=><li key={item.field}>{item.field}: {short(item.before)} → {short(item.after)}</li>)}</ul></div>}</Card>})}</div></Page> }
+const short=(value:unknown)=>typeof value==='object'?`${Array.isArray(value)?value.length:'varios'} elementos`:String(value??'—')

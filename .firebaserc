@@ -1,0 +1,1 @@
+{ "projects": { "default": "cafelog-d5068" }, "targets": { "cafelog-d5068": { "hosting": { "brewitagain": [ "brewitagain" ] } } } }

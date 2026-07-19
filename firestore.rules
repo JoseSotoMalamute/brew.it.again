@@ -1,0 +1,1667 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function owner(uid) { return signedIn() && request.auth.uid == uid; }
+    function admin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function stringBetween(value, min, max) { return value is string && value.size() >= min && value.size() <= max; }
+    function validScore(value, min) { return value is number && value >= min && value <= 5; }
+    function validOptionalScore(value) { return value == null || validScore(value, 0); }
+    function validSchemaVersion() { return request.resource.data.schemaVersion is int && request.resource.data.schemaVersion >= 1 && request.resource.data.schemaVersion <= 20; }
+    function validVisibilityValue(value) {
+      return value in ['public', 'followers', 'friends', 'private', 'unlisted'];
+    }
+    function reservedUsername(value) {
+      return value in ['admin','root','support','brewitagain','cafelog','system','firebase','null','undefined'];
+    }
+    function relationshipLookupId(id) {
+      return signedIn()
+        && (id.matches(request.auth.uid + '_.*') || id.matches('.*_' + request.auth.uid));
+    }
+    function directedLookupOwnedByAuth(id) {
+      return signedIn() && id.matches(request.auth.uid + '_.*');
+    }
+    function ownRateLimitId(id) {
+      return signedIn() && id in [
+        request.auth.uid + '_friend_request',
+        request.auth.uid + '_invitation_internal',
+        request.auth.uid + '_invitation_external',
+        request.auth.uid + '_comment'
+      ];
+    }
+    function canonicalRelationshipId(firstUid, secondUid) {
+      return firstUid < secondUid ? firstUid + '_' + secondUid : secondUid + '_' + firstUid;
+    }
+    function canonicalRelationshipMembers(firstUid, secondUid) {
+      return firstUid < secondUid ? [firstUid, secondUid] : [secondUid, firstUid];
+    }
+    function validVisibility() { return validVisibilityValue(request.resource.data.visibility); }
+    function validShortList(field, max) { return request.resource.data.get(field, []) is list && request.resource.data.get(field, []).size() <= max; }
+    function unchanged(field) { return request.resource.data[field] == resource.data[field]; }
+    function unchangedOptional(field) { return request.resource.data.get(field, null) == resource.data.get(field, null); }
+    function followTarget(data) {
+      return data.get('followingId', data.get('followedUserId', null));
+    }
+    function validFollowTarget(data) {
+      return followTarget(data) is string
+        && (data.get('followingId', followTarget(data)) == followTarget(data))
+        && (data.get('followedUserId', followTarget(data)) == followTarget(data));
+    }
+    function blockedEitherWay(firstUid, secondUid) {
+      return firstUid is string && secondUid is string
+        && firstUid != secondUid
+        && (exists(/databases/$(database)/documents/blocks/$(firstUid + '_' + secondUid))
+          || exists(/databases/$(database)/documents/blocks/$(secondUid + '_' + firstUid)));
+    }
+    function activeFriendshipAt(id, firstUid, secondUid) {
+      return exists(/databases/$(database)/documents/friendships/$(id))
+        && get(/databases/$(database)/documents/friendships/$(id)).data.status == 'active'
+        && get(/databases/$(database)/documents/friendships/$(id)).data.memberIds is list
+        && get(/databases/$(database)/documents/friendships/$(id)).data.memberIds.size() == 2
+        && get(/databases/$(database)/documents/friendships/$(id)).data.memberIds.hasAll([firstUid, secondUid]);
+    }
+    function areFriends(firstUid, secondUid) {
+      return firstUid != secondUid
+        && !blockedEitherWay(firstUid, secondUid)
+        && (activeFriendshipAt(firstUid + '_' + secondUid, firstUid, secondUid)
+          || activeFriendshipAt(secondUid + '_' + firstUid, firstUid, secondUid));
+    }
+    function isFollower(followerUid, followedUid) {
+      return followerUid != followedUid
+        && !blockedEitherWay(followerUid, followedUid)
+        && exists(/databases/$(database)/documents/follows/$(followerUid + '_' + followedUid))
+        && get(/databases/$(database)/documents/follows/$(followerUid + '_' + followedUid)).data.followerId == followerUid
+        && validFollowTarget(get(/databases/$(database)/documents/follows/$(followerUid + '_' + followedUid)).data)
+        && followTarget(get(/databases/$(database)/documents/follows/$(followerUid + '_' + followedUid)).data) == followedUid;
+    }
+    function acceptsInternalInvitation(inviterUid, recipientUid) {
+      let preference = get(/databases/$(database)/documents/users/$(recipientUid)).data.get('invitationPrivacy', 'friends');
+      return preference == 'everyone'
+        || (preference == 'followers' && isFollower(inviterUid, recipientUid))
+        || (preference == 'friends' && areFriends(inviterUid, recipientUid));
+    }
+    function invitationAcceptedNow(invitationId, accepterUid) {
+      return invitationId is string
+        && exists(/databases/$(database)/documents/socialInvitations/$(invitationId))
+        && get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.status == 'active'
+        && get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.acceptedByIds is list
+        && !get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.acceptedByIds.hasAny([accepterUid])
+        && existsAfter(/databases/$(database)/documents/socialInvitations/$(invitationId))
+        && getAfter(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.acceptedByIds is list
+        && getAfter(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.acceptedByIds.hasAny([accepterUid])
+        && getAfter(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.acceptedAt == request.time;
+    }
+    function validFriendInvitationAcceptance(invitationId, accepterUid) {
+      return invitationAcceptedNow(invitationId, accepterUid)
+        && get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.type == 'friend'
+        && get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.inviterId != accepterUid
+        && (get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.delivery == 'external'
+          || (get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.delivery == 'internal'
+            && get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.recipientUserId == accepterUid));
+    }
+    function validInvitationFriendship(data, id) {
+      let invitationId = data.get('invitationId', null);
+      return validFriendInvitationAcceptance(invitationId, request.auth.uid)
+        && !blockedEitherWay(
+          get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.inviterId,
+          request.auth.uid
+        )
+        && id == canonicalRelationshipId(
+          get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.inviterId,
+          request.auth.uid
+        )
+        && data.memberIds == canonicalRelationshipMembers(
+          get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.inviterId,
+          request.auth.uid
+        )
+        && !activeFriendshipAt(
+          get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.inviterId + '_' + request.auth.uid,
+          get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.inviterId,
+          request.auth.uid
+        )
+        && !activeFriendshipAt(
+          request.auth.uid + '_' + get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.inviterId,
+          get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.inviterId,
+          request.auth.uid
+        );
+    }
+    function validExternalJoinAcceptance(invitationId, collaborationId, participantUid) {
+      return invitationAcceptedNow(invitationId, participantUid)
+        && get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.delivery == 'external'
+        && get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.type == 'join_brew_session'
+        && get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.tokenHash == invitationId
+        && get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.collaborationId == collaborationId
+        && exists(/databases/$(database)/documents/brewCollaborations/$(collaborationId))
+        && get(/databases/$(database)/documents/socialInvitations/$(invitationId)).data.inviterId
+          == get(/databases/$(database)/documents/brewCollaborations/$(collaborationId)).data.hostId;
+    }
+    function validEquipmentSnapshot(equipment) {
+      return equipment is map
+        && equipment.keys().hasOnly(['brewer','grinder','grindSetting','scale','kettle','filter'])
+        && equipment.get('brewer', '') is string && equipment.get('brewer', '').size() <= 100
+        && equipment.get('grinder', '') is string && equipment.get('grinder', '').size() <= 100
+        && equipment.get('grindSetting', '') is string && equipment.get('grindSetting', '').size() <= 100
+        && equipment.get('scale', '') is string && equipment.get('scale', '').size() <= 100
+        && equipment.get('kettle', '') is string && equipment.get('kettle', '').size() <= 100
+        && equipment.get('filter', '') is string && equipment.get('filter', '').size() <= 100;
+    }
+    function validPours(pours) {
+      return pours is list && pours.size() <= 12
+        && (pours.size() < 1 || stringBetween(pours[0], 0, 120))
+        && (pours.size() < 2 || stringBetween(pours[1], 0, 120))
+        && (pours.size() < 3 || stringBetween(pours[2], 0, 120))
+        && (pours.size() < 4 || stringBetween(pours[3], 0, 120))
+        && (pours.size() < 5 || stringBetween(pours[4], 0, 120))
+        && (pours.size() < 6 || stringBetween(pours[5], 0, 120))
+        && (pours.size() < 7 || stringBetween(pours[6], 0, 120))
+        && (pours.size() < 8 || stringBetween(pours[7], 0, 120))
+        && (pours.size() < 9 || stringBetween(pours[8], 0, 120))
+        && (pours.size() < 10 || stringBetween(pours[9], 0, 120))
+        && (pours.size() < 11 || stringBetween(pours[10], 0, 120))
+        && (pours.size() < 12 || stringBetween(pours[11], 0, 120));
+    }
+    function validCollaborationParameters(parameters) {
+      return parameters is map
+        && parameters.keys().hasOnly(['doseG','waterG','ratio','temperatureC','brewTimeSeconds','technique','pours'])
+        && (parameters.get('doseG', null) == null
+          || (parameters.doseG is number && parameters.doseG > 0 && parameters.doseG <= 500))
+        && (parameters.get('waterG', null) == null
+          || (parameters.waterG is number && parameters.waterG > 0 && parameters.waterG <= 5000))
+        && (parameters.get('ratio', null) == null
+          || (parameters.ratio is number && parameters.ratio > 0 && parameters.ratio <= 100))
+        && (parameters.get('temperatureC', null) == null
+          || (parameters.temperatureC is number && parameters.temperatureC >= 0 && parameters.temperatureC <= 110))
+        && (parameters.get('brewTimeSeconds', null) == null
+          || (parameters.brewTimeSeconds is number && parameters.brewTimeSeconds >= 0 && parameters.brewTimeSeconds <= 7200))
+        && parameters.get('technique', '') is string
+        && parameters.get('technique', '').size() <= 300
+        && (parameters.get('pours', null) == null || validPours(parameters.pours));
+    }
+    function validParticipantPayload(data) {
+      let photo = data.get('photoUrl', '');
+      return (data.get('equipmentSnapshot', null) == null || validEquipmentSnapshot(data.equipmentSnapshot))
+        && (data.get('parameters', null) == null || validCollaborationParameters(data.parameters))
+        && (data.get('score', null) == null
+          || (data.get('score', null) is number && data.get('score', null) >= 0 && data.get('score', null) <= 10))
+        && data.get('sensoryNotes', []) is list
+        && data.get('sensoryNotes', []).size() <= 20
+        && data.get('comment', '') is string
+        && data.get('comment', '').size() <= 1000
+        && photo is string && photo.size() <= 1000
+        && (photo == '' || photo.matches('https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^ ]*)?'))
+        && data.get('brewSessionId', '') is string && data.get('brewSessionId', '').size() <= 120
+        && data.get('brewAttemptId', '') is string && data.get('brewAttemptId', '').size() <= 120;
+    }
+    function canView(ownerUid, visibility) {
+      return ownerUid is string
+        && validVisibilityValue(visibility)
+        && ((visibility in ['public', 'unlisted']
+            && (!signedIn() || !blockedEitherWay(request.auth.uid, ownerUid)))
+          || (signedIn() && request.auth.uid == ownerUid)
+          || (signedIn() && visibility == 'followers'
+            && isFollower(request.auth.uid, ownerUid))
+          || (signedIn() && visibility == 'friends'
+            && areFriends(request.auth.uid, ownerUid)));
+    }
+    function canGetUserProfile(uid, data) {
+      return owner(uid) || admin()
+        || (!signedIn() || !blockedEitherWay(request.auth.uid, uid));
+    }
+    function rateLimitMax(action) {
+      return action == 'friend_request' ? 20
+        : action == 'invitation_internal' ? 50
+        : action == 'invitation_external' ? 20
+        : action == 'comment' ? 10
+        : 0;
+    }
+    function rateLimitWindow(action) {
+      return action == 'friend_request' ? duration.value(1, 'h')
+        : action in ['invitation_internal', 'invitation_external'] ? duration.value(1, 'd')
+        : action == 'comment' ? duration.value(1, 'm')
+        : duration.value(0, 's');
+    }
+    function rateLimitConsumed(action, operationId) {
+      return signedIn()
+        && rateLimitMax(action) > 0
+        && existsAfter(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action))
+        && getAfter(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action)).data.uid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action)).data.action == action
+        && getAfter(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action)).data.lastOperationId == operationId
+        && ((!exists(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action))
+            && getAfter(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action)).data.count == 1)
+          || (exists(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action))
+            && ((request.time < get(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action)).data.windowStartedAt + rateLimitWindow(action)
+                && getAfter(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action)).data.count
+                  == get(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action)).data.count + 1)
+              || (request.time >= get(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action)).data.windowStartedAt + rateLimitWindow(action)
+                && getAfter(/databases/$(database)/documents/socialRateLimits/$(request.auth.uid + '_' + action)).data.count == 1))));
+    }
+    function validRecipeStatus() { return request.resource.data.status in ['draft','experimental','candidate','stable','archived']; }
+    function validRecipeSteps() {
+      return request.resource.data.get('steps', []) is list
+        && request.resource.data.get('steps', []).size() <= 32
+        && request.resource.data.get('equipmentRequirements', []) is list
+        && request.resource.data.get('equipmentRequirements', []).size() <= 16;
+    }
+    function validCoffeeImage() {
+      return request.resource.data.get('imageDataUrl', null) == null
+        || (request.resource.data.get('imageDataUrl', null) is string
+          && request.resource.data.get('imageDataUrl', null).size() <= 100000
+          && request.resource.data.get('imageDataUrl', null).matches('data:image/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+'));
+    }
+    function validPurchaseUrl() {
+      return request.resource.data.get('purchaseUrl', null) == null
+        || (request.resource.data.get('purchaseUrl', null) is string
+          && request.resource.data.get('purchaseUrl', null).size() <= 1000
+          && request.resource.data.get('purchaseUrl', null).matches('https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^ ]*)?'));
+    }
+    function validCoffeeStoragePaths(id) {
+      let uid = request.resource.data.createdByUid;
+      return (request.resource.data.get('sourceImagePath', null) == null
+          || request.resource.data.get('sourceImagePath', null) == 'users/' + uid + '/coffees/' + id + '/source.jpg')
+        && (request.resource.data.get('productImagePath', null) == null
+          || request.resource.data.get('productImagePath', null) == 'users/' + uid + '/coffees/' + id + '/product.png')
+        && request.resource.data.get('imageVariant', 'none') in ['source', 'processed', 'none'];
+    }
+    function validBagReference() {
+      return request.resource.data.activeBagId == null
+        || (request.resource.data.activeBagId is string
+          && get(/databases/$(database)/documents/activeBags/$(request.resource.data.activeBagId)).data.userId == request.auth.uid);
+    }
+    function validDerivation() {
+      return (request.resource.data.parentCafeLogId == null
+          && request.resource.data.rootCafeLogId == null
+          && request.resource.data.replicationType == null)
+        || (request.resource.data.parentCafeLogId is string
+          && request.resource.data.replicationType in ['exact','adapted']
+          && get(/databases/$(database)/documents/cafeLogs/$(request.resource.data.parentCafeLogId)).data.coffeeId == request.resource.data.coffeeId
+          && request.resource.data.rootCafeLogId == (get(/databases/$(database)/documents/cafeLogs/$(request.resource.data.parentCafeLogId)).data.rootCafeLogId == null
+            ? request.resource.data.parentCafeLogId
+            : get(/databases/$(database)/documents/cafeLogs/$(request.resource.data.parentCafeLogId)).data.rootCafeLogId));
+    }
+    function validExperimentReference() {
+      return (request.resource.data.get('experimentId', null) == null && request.resource.data.get('experimentOption', null) == null)
+        || (request.resource.data.get('experimentId', null) is string
+          && request.resource.data.get('experimentOption', null) in ['A','B']
+          && get(/databases/$(database)/documents/experiments/$(request.resource.data.get('experimentId', null))).data.userId == request.auth.uid);
+    }
+    function validBrewSessionDocument() {
+      return request.resource.data.keys().hasOnly([
+          'id','userId','coffeeId','coffeeLotId','activeBagId','recipeId','recipeVersionId','brewPlanId','brewSetupId','brewAttemptId','cafeLogId',
+          'mode','status','startedAt','completedAt','targetDurationSeconds','actualDurationSeconds','targetTotalWaterGrams',
+          'confirmedFinalMassGrams','measurementSource','protocolSnapshot','previousBrewSessionId','previousBrewAttemptId',
+          'currentStepIndex','accumulatedElapsedMs','brewPrintSummary','inventoryDeductedAt','inventoryDeductedDoseGrams',
+          'analysisMethodVersion','schemaVersion','createdAt','updatedAt','eventCount'
+        ])
+        && request.resource.data.id is string && request.resource.data.id.size() >= 1 && request.resource.data.id.size() <= 120
+        && request.resource.data.userId is string && request.resource.data.coffeeId is string
+        && request.resource.data.recipeId is string && request.resource.data.recipeVersionId is string
+        && (request.resource.data.get('brewPlanId', null) == null
+          || get(/databases/$(database)/documents/brewPlans/$(request.resource.data.brewPlanId)).data.userId == request.auth.uid)
+        && (request.resource.data.get('brewSetupId', null) == null
+          || (request.resource.data.brewSetupId is string
+            && get(/databases/$(database)/documents/brewSetups/$(request.resource.data.brewSetupId)).data.userId == request.auth.uid))
+        && request.resource.data.mode in ['timer_only','manual_scale']
+        && request.resource.data.status in ['created','countdown','running','paused','completed','aborted']
+        && request.resource.data.measurementSource in ['timer_only','manual_scale_checkpoint']
+        && request.resource.data.protocolSnapshot is map
+        && (request.resource.data.get('activeBagId', null) == null
+          || (request.resource.data.activeBagId is string
+            && get(/databases/$(database)/documents/activeBags/$(request.resource.data.activeBagId)).data.userId == request.auth.uid))
+        && request.resource.data.currentStepIndex is int && request.resource.data.currentStepIndex >= 0 && request.resource.data.currentStepIndex <= 100
+        && request.resource.data.accumulatedElapsedMs is number && request.resource.data.accumulatedElapsedMs >= 0
+        && request.resource.data.eventCount is int && request.resource.data.eventCount >= 0 && request.resource.data.eventCount <= 64
+        && request.resource.data.analysisMethodVersion is string && request.resource.data.analysisMethodVersion.size() <= 60
+        && validSchemaVersion()
+        && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp
+        && (request.resource.data.get('targetDurationSeconds', null) == null || (request.resource.data.targetDurationSeconds is number && request.resource.data.targetDurationSeconds >= 0 && request.resource.data.targetDurationSeconds <= 7200))
+        && (request.resource.data.get('actualDurationSeconds', null) == null || (request.resource.data.actualDurationSeconds is number && request.resource.data.actualDurationSeconds >= 0 && request.resource.data.actualDurationSeconds <= 7200))
+        && (request.resource.data.get('targetTotalWaterGrams', null) == null || (request.resource.data.targetTotalWaterGrams is number && request.resource.data.targetTotalWaterGrams >= 0 && request.resource.data.targetTotalWaterGrams <= 5000))
+        && (request.resource.data.get('confirmedFinalMassGrams', null) == null || (request.resource.data.confirmedFinalMassGrams is number && request.resource.data.confirmedFinalMassGrams >= 0 && request.resource.data.confirmedFinalMassGrams <= 5000))
+        && ((request.resource.data.get('inventoryDeductedAt', null) == null
+              && request.resource.data.get('inventoryDeductedDoseGrams', null) == null)
+          || (request.resource.data.status == 'completed'
+            && request.resource.data.get('activeBagId', null) is string
+            && request.resource.data.inventoryDeductedAt is timestamp
+            && request.resource.data.inventoryDeductedDoseGrams is number
+            && request.resource.data.inventoryDeductedDoseGrams > 0
+            && request.resource.data.inventoryDeductedDoseGrams <= 5000
+            && request.resource.data.protocolSnapshot.get('coffeeDoseGrams', null) is number
+            && request.resource.data.inventoryDeductedDoseGrams == request.resource.data.protocolSnapshot.coffeeDoseGrams));
+    }
+    function validBrewSessionEvent() {
+      return request.resource.data.keys().hasOnly(['id','eventIndex','type','stepId','elapsedMs','targetMassGrams','actualMassGrams','source','note','createdAtClientIso'])
+        && request.resource.data.id is string && request.resource.data.id.size() >= 1 && request.resource.data.id.size() <= 120
+        && request.resource.data.eventIndex is int && request.resource.data.eventIndex >= 0 && request.resource.data.eventIndex <= 63
+        && request.resource.data.type in ['session_started','session_paused','session_resumed','session_completed','session_aborted','step_started','step_completed','pour_started','pour_completed','mass_checkpoint','agitation','swirl','drawdown_started','drawdown_completed','manual_note','manual_correction']
+        && request.resource.data.elapsedMs is number && request.resource.data.elapsedMs >= 0 && request.resource.data.elapsedMs <= 7200000
+        && request.resource.data.source in ['manual_button','manual_scale_checkpoint','system_timer']
+        && request.resource.data.createdAtClientIso is string && request.resource.data.createdAtClientIso.size() <= 40
+        && request.resource.data.get('stepId', '') is string && request.resource.data.get('stepId', '').size() <= 120
+        && request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 240
+        && (request.resource.data.get('targetMassGrams', null) == null || (request.resource.data.targetMassGrams is number && request.resource.data.targetMassGrams >= 0 && request.resource.data.targetMassGrams <= 5000))
+        && (request.resource.data.get('actualMassGrams', null) == null || (request.resource.data.actualMassGrams is number && request.resource.data.actualMassGrams >= 0 && request.resource.data.actualMassGrams <= 5000));
+    }
+    function publicBrewSession(session) {
+      return (session.get('brewAttemptId', null) is string
+          && get(/databases/$(database)/documents/brewAttempts/$(session.brewAttemptId)).data.visibility == 'public'
+          && get(/databases/$(database)/documents/brewAttempts/$(session.brewAttemptId)).data.status == 'published')
+        || (session.get('cafeLogId', null) is string
+          && get(/databases/$(database)/documents/cafeLogs/$(session.cafeLogId)).data.visibility == 'public'
+          && get(/databases/$(database)/documents/cafeLogs/$(session.cafeLogId)).data.status == 'published');
+    }
+    function socialTargetExists(targetType, targetId) {
+      return (targetType == 'cafeLog'
+          && exists(/databases/$(database)/documents/cafeLogs/$(targetId)))
+        || (targetType == 'brewAttempt'
+          && exists(/databases/$(database)/documents/brewAttempts/$(targetId)))
+        || (targetType == 'recipe'
+          && exists(/databases/$(database)/documents/recipes/$(targetId)))
+        || (targetType == 'brewCollaboration'
+          && exists(/databases/$(database)/documents/brewCollaborations/$(targetId)));
+    }
+    function socialTargetOwner(targetType, targetId) {
+      return targetType == 'cafeLog'
+        ? get(/databases/$(database)/documents/cafeLogs/$(targetId)).data.userId
+        : targetType == 'brewAttempt'
+          ? get(/databases/$(database)/documents/brewAttempts/$(targetId)).data.userId
+          : targetType == 'recipe'
+            ? get(/databases/$(database)/documents/recipes/$(targetId)).data.authorId
+            : targetType == 'brewCollaboration'
+              ? get(/databases/$(database)/documents/brewCollaborations/$(targetId)).data.hostId
+              : null;
+    }
+    function canReadCollaboration(data) {
+      return signedIn()
+        && !blockedEitherWay(request.auth.uid, data.hostId)
+        && (request.auth.uid == data.hostId
+          || (data.participantIds is list && data.participantIds.hasAny([request.auth.uid]))
+          || (data.visibility == 'friends' && areFriends(request.auth.uid, data.hostId)));
+    }
+    function canReadSocialTarget(targetType, targetId) {
+      return socialTargetExists(targetType, targetId)
+        && (targetType == 'cafeLog'
+          ? (get(/databases/$(database)/documents/cafeLogs/$(targetId)).data.status == 'published'
+            && canView(
+              get(/databases/$(database)/documents/cafeLogs/$(targetId)).data.userId,
+              get(/databases/$(database)/documents/cafeLogs/$(targetId)).data.visibility
+            ))
+          : targetType == 'brewAttempt'
+            ? (get(/databases/$(database)/documents/brewAttempts/$(targetId)).data.status == 'published'
+              && canView(
+                get(/databases/$(database)/documents/brewAttempts/$(targetId)).data.userId,
+                get(/databases/$(database)/documents/brewAttempts/$(targetId)).data.visibility
+              ))
+            : targetType == 'recipe'
+              ? canView(
+                  get(/databases/$(database)/documents/recipes/$(targetId)).data.authorId,
+                  get(/databases/$(database)/documents/recipes/$(targetId)).data.visibility
+                )
+              : targetType == 'brewCollaboration'
+                && canReadCollaboration(get(/databases/$(database)/documents/brewCollaborations/$(targetId)).data));
+    }
+    function commentTargetType(data) {
+      return data.get('targetType', data.get('cafeLogId', '') is string ? 'cafeLog' : '');
+    }
+    function commentTargetId(data) {
+      return data.get('targetId', data.get('cafeLogId', null));
+    }
+    function validInvitationSnapshot(snapshot) {
+      return snapshot is map
+        && snapshot.keys().hasOnly(['inviterDisplayName','inviterUsername','typeLabel','recipeTitle','versionLabel','method','message'])
+        && snapshot.get('inviterDisplayName', '') is string
+        && snapshot.get('inviterDisplayName', '').size() <= 60
+        && snapshot.get('inviterUsername', '') is string
+        && snapshot.get('inviterUsername', '').size() <= 24
+        && snapshot.get('typeLabel', '') is string
+        && snapshot.get('typeLabel', '').size() <= 80
+        && snapshot.get('recipeTitle', '') is string
+        && snapshot.get('recipeTitle', '').size() <= 100
+        && snapshot.get('versionLabel', '') is string
+        && snapshot.get('versionLabel', '').size() <= 30
+        && snapshot.get('method', '') is string
+        && snapshot.get('method', '').size() <= 40
+        && snapshot.get('message', '') is string
+        && snapshot.get('message', '').size() <= 240;
+    }
+    function validInvitationSource(data) {
+      return ((data.type == 'join_brew_session'
+            && data.get('collaborationId', null) is string
+            && exists(/databases/$(database)/documents/brewCollaborations/$(data.collaborationId))
+            && get(/databases/$(database)/documents/brewCollaborations/$(data.collaborationId)).data.hostId == request.auth.uid)
+          || (data.type != 'join_brew_session' && data.get('collaborationId', null) == null))
+        && ((data.get('recipeId', null) == null && data.get('recipeVersionId', null) == null)
+          || (data.get('recipeId', null) is string
+            && exists(/databases/$(database)/documents/recipes/$(data.recipeId))
+            && (data.delivery == 'external'
+              ? get(/databases/$(database)/documents/recipes/$(data.recipeId)).data.visibility in ['public','unlisted']
+              : canView(
+                  get(/databases/$(database)/documents/recipes/$(data.recipeId)).data.authorId,
+                  get(/databases/$(database)/documents/recipes/$(data.recipeId)).data.visibility
+                ))
+            && (data.get('recipeVersionId', null) == null
+              || (data.recipeVersionId is string
+                && exists(/databases/$(database)/documents/recipeVersions/$(data.recipeVersionId))
+                && get(/databases/$(database)/documents/recipeVersions/$(data.recipeVersionId)).data.recipeId == data.recipeId))))
+        && (data.get('coffeeId', null) == null
+          || (data.coffeeId is string
+            && exists(/databases/$(database)/documents/coffees/$(data.coffeeId))));
+    }
+    function validNotificationSource(data) {
+      return (data.sourceType == 'friendRequest'
+          && existsAfter(/databases/$(database)/documents/friendRequests/$(data.sourceId))
+          && ((data.type == 'friend_request'
+              && getAfter(/databases/$(database)/documents/friendRequests/$(data.sourceId)).data.senderId == data.actorId
+              && getAfter(/databases/$(database)/documents/friendRequests/$(data.sourceId)).data.receiverId == data.recipientId
+              && getAfter(/databases/$(database)/documents/friendRequests/$(data.sourceId)).data.status == 'pending'
+              && getAfter(/databases/$(database)/documents/friendRequests/$(data.sourceId)).data.createdAt == request.time)
+            || (data.type == 'friend_request_accepted'
+              && getAfter(/databases/$(database)/documents/friendRequests/$(data.sourceId)).data.receiverId == data.actorId
+              && getAfter(/databases/$(database)/documents/friendRequests/$(data.sourceId)).data.senderId == data.recipientId
+              && getAfter(/databases/$(database)/documents/friendRequests/$(data.sourceId)).data.status == 'accepted'
+              && getAfter(/databases/$(database)/documents/friendRequests/$(data.sourceId)).data.respondedAt == request.time)))
+        || (data.sourceType == 'socialInvitation'
+          && existsAfter(/databases/$(database)/documents/socialInvitations/$(data.sourceId))
+          && ((data.type == 'invitation'
+              && getAfter(/databases/$(database)/documents/socialInvitations/$(data.sourceId)).data.inviterId == data.actorId
+              && getAfter(/databases/$(database)/documents/socialInvitations/$(data.sourceId)).data.recipientUserId == data.recipientId
+              && getAfter(/databases/$(database)/documents/socialInvitations/$(data.sourceId)).data.createdAt == request.time)
+            || (data.type == 'invitation_accepted'
+              && getAfter(/databases/$(database)/documents/socialInvitations/$(data.sourceId)).data.inviterId == data.recipientId
+              && getAfter(/databases/$(database)/documents/socialInvitations/$(data.sourceId)).data.acceptedByIds.hasAny([data.actorId])
+              && getAfter(/databases/$(database)/documents/socialInvitations/$(data.sourceId)).data.acceptedAt == request.time)))
+        || (data.sourceType == 'comment'
+          && existsAfter(/databases/$(database)/documents/comments/$(data.sourceId))
+          && getAfter(/databases/$(database)/documents/comments/$(data.sourceId)).data.userId == data.actorId
+          && getAfter(/databases/$(database)/documents/comments/$(data.sourceId)).data.createdAt == request.time
+          && socialTargetExists(
+            commentTargetType(getAfter(/databases/$(database)/documents/comments/$(data.sourceId)).data),
+            commentTargetId(getAfter(/databases/$(database)/documents/comments/$(data.sourceId)).data)
+          )
+          && socialTargetOwner(
+            commentTargetType(getAfter(/databases/$(database)/documents/comments/$(data.sourceId)).data),
+            commentTargetId(getAfter(/databases/$(database)/documents/comments/$(data.sourceId)).data)
+          ) == data.recipientId)
+        || (data.sourceType == 'reaction'
+          && existsAfter(/databases/$(database)/documents/reactions/$(data.sourceId))
+          && getAfter(/databases/$(database)/documents/reactions/$(data.sourceId)).data.userId == data.actorId
+          && getAfter(/databases/$(database)/documents/reactions/$(data.sourceId)).data.createdAt == request.time
+          && socialTargetExists(
+            getAfter(/databases/$(database)/documents/reactions/$(data.sourceId)).data.targetType,
+            getAfter(/databases/$(database)/documents/reactions/$(data.sourceId)).data.targetId
+          )
+          && socialTargetOwner(
+            getAfter(/databases/$(database)/documents/reactions/$(data.sourceId)).data.targetType,
+            getAfter(/databases/$(database)/documents/reactions/$(data.sourceId)).data.targetId
+          ) == data.recipientId)
+        || (data.sourceType == 'brewCollaboration'
+          && data.type == 'collaboration_updated'
+          && existsAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId))
+          && getAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)).data.updatedAt == request.time
+          && ((getAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)).data.hostId == data.actorId
+              && getAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)).data.participantIds.hasAny([data.recipientId]))
+            || (getAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)).data.hostId == data.recipientId
+              && getAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)).data.participantIds.hasAny([data.actorId])
+              && exists(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)/participants/$(data.actorId))
+              && get(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)/participants/$(data.actorId)).data.invitationStatus == 'accepted'
+              && getAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)/participants/$(data.actorId)).data.invitationStatus == 'completed'
+              && getAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)/participants/$(data.actorId)).data.completedAt == request.time)))
+        || (data.sourceType == 'recipeVersion'
+          && data.type == 'recipe_version_created'
+          && existsAfter(/databases/$(database)/documents/recipeVersions/$(data.sourceId))
+          && getAfter(/databases/$(database)/documents/recipeVersions/$(data.sourceId)).data.createdByUserId == data.actorId
+          && getAfter(/databases/$(database)/documents/recipeVersions/$(data.sourceId)).data.createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/recipes/$(getAfter(/databases/$(database)/documents/recipeVersions/$(data.sourceId)).data.recipeId))
+          && getAfter(/databases/$(database)/documents/recipes/$(getAfter(/databases/$(database)/documents/recipeVersions/$(data.sourceId)).data.recipeId)).data.authorId == data.actorId
+          && getAfter(/databases/$(database)/documents/recipes/$(getAfter(/databases/$(database)/documents/recipeVersions/$(data.sourceId)).data.recipeId)).data.parentRecipeId is string
+          && get(/databases/$(database)/documents/recipes/$(getAfter(/databases/$(database)/documents/recipes/$(getAfter(/databases/$(database)/documents/recipeVersions/$(data.sourceId)).data.recipeId)).data.parentRecipeId)).data.authorId == data.recipientId);
+    }
+    function validActivitySource(data) {
+      return (data.sourceType == 'cafeLog'
+          && existsAfter(/databases/$(database)/documents/cafeLogs/$(data.sourceId))
+          && getAfter(/databases/$(database)/documents/cafeLogs/$(data.sourceId)).data.userId == data.actorId
+          && getAfter(/databases/$(database)/documents/cafeLogs/$(data.sourceId)).data.status == 'published'
+          && getAfter(/databases/$(database)/documents/cafeLogs/$(data.sourceId)).data.visibility == data.visibility
+          && getAfter(/databases/$(database)/documents/cafeLogs/$(data.sourceId)).data.createdAt == request.time)
+        || (data.sourceType == 'brewAttempt'
+          && existsAfter(/databases/$(database)/documents/brewAttempts/$(data.sourceId))
+          && getAfter(/databases/$(database)/documents/brewAttempts/$(data.sourceId)).data.userId == data.actorId
+          && getAfter(/databases/$(database)/documents/brewAttempts/$(data.sourceId)).data.status == 'published'
+          && getAfter(/databases/$(database)/documents/brewAttempts/$(data.sourceId)).data.visibility == data.visibility
+          && getAfter(/databases/$(database)/documents/brewAttempts/$(data.sourceId)).data.createdAt == request.time)
+        || (data.sourceType == 'recipeVersion'
+          && existsAfter(/databases/$(database)/documents/recipeVersions/$(data.sourceId))
+          && getAfter(/databases/$(database)/documents/recipeVersions/$(data.sourceId)).data.createdByUserId == data.actorId
+          && getAfter(/databases/$(database)/documents/recipeVersions/$(data.sourceId)).data.createdAt == request.time
+          && getAfter(/databases/$(database)/documents/recipes/$(getAfter(/databases/$(database)/documents/recipeVersions/$(data.sourceId)).data.recipeId)).data.visibility == data.visibility)
+        || (data.sourceType == 'brewCollaboration'
+          && existsAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId))
+          && getAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)).data.participantIds.hasAny([data.actorId])
+          && getAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)).data.visibility == data.visibility
+          && getAfter(/databases/$(database)/documents/brewCollaborations/$(data.sourceId)).data.updatedAt == request.time)
+        || (data.sourceType == 'socialInvitation'
+          && data.visibility == 'friends'
+          && existsAfter(/databases/$(database)/documents/socialInvitations/$(data.sourceId))
+          && getAfter(/databases/$(database)/documents/socialInvitations/$(data.sourceId)).data.acceptedByIds.hasAny([data.actorId])
+          && getAfter(/databases/$(database)/documents/socialInvitations/$(data.sourceId)).data.acceptedAt == request.time);
+    }
+
+    match /users/{uid} {
+      allow get: if owner(uid) || admin()
+        || (exists(/databases/$(database)/documents/users/$(uid))
+          && canGetUserProfile(uid, resource.data));
+      allow list: if request.query.limit != null
+        && ((signedIn()
+            && request.query.limit <= 40
+            && resource.data.get('profileVisibility', 'public') in ['public','limited','private'])
+          || (!signedIn()
+            && request.query.limit == 1));
+      allow create: if owner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.keys().hasOnly(['uid','displayName','displayNameNormalized','username','usernameNormalized','searchKeywords','avatarUrl','bio','region','commune','experienceLevel','onboardingCompleted','profileVisibility','invitationPrivacy','createdAt','updatedAt'])
+        && stringBetween(request.resource.data.displayName, 2, 60)
+        && stringBetween(request.resource.data.username, 3, 24)
+        && request.resource.data.username == request.resource.data.usernameNormalized
+        && request.resource.data.usernameNormalized.matches('[a-z0-9_]{3,24}')
+        && !reservedUsername(request.resource.data.usernameNormalized)
+        && request.resource.data.get('displayNameNormalized', '') is string
+        && request.resource.data.get('displayNameNormalized', '').size() <= 60
+        && request.resource.data.get('searchKeywords', []) is list
+        && request.resource.data.get('searchKeywords', []).size() <= 80
+        && request.resource.data.get('profileVisibility', 'public') in ['public','limited','private']
+        && request.resource.data.get('invitationPrivacy', 'friends') in ['everyone','followers','friends','nobody']
+        && request.resource.data.bio is string && request.resource.data.bio.size() <= 180
+        && request.resource.data.onboardingCompleted is bool
+        && existsAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameNormalized))
+        && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameNormalized)).data.ownerUid == uid
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp;
+      allow update: if owner(uid)
+        && unchanged('uid') && unchanged('createdAt')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName','displayNameNormalized','username','usernameNormalized','searchKeywords','avatarUrl','bio','region','commune','experienceLevel','onboardingCompleted','profileVisibility','invitationPrivacy','updatedAt'])
+        && stringBetween(request.resource.data.displayName, 2, 60)
+        && stringBetween(request.resource.data.username, 3, 24)
+        && request.resource.data.username == request.resource.data.usernameNormalized
+        && request.resource.data.usernameNormalized.matches('[a-z0-9_]{3,24}')
+        && !reservedUsername(request.resource.data.usernameNormalized)
+        && request.resource.data.get('displayNameNormalized', '') is string
+        && request.resource.data.get('displayNameNormalized', '').size() <= 60
+        && request.resource.data.get('searchKeywords', []) is list
+        && request.resource.data.get('searchKeywords', []).size() <= 80
+        && request.resource.data.get('profileVisibility', 'public') in ['public','limited','private']
+        && request.resource.data.get('invitationPrivacy', 'friends') in ['everyone','followers','friends','nobody']
+        && (request.resource.data.usernameNormalized == resource.data.usernameNormalized
+          || (existsAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameNormalized))
+            && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.usernameNormalized)).data.ownerUid == uid
+            && (!exists(/databases/$(database)/documents/usernames/$(resource.data.usernameNormalized))
+              || !existsAfter(/databases/$(database)/documents/usernames/$(resource.data.usernameNormalized)))))
+        && request.resource.data.bio.size() <= 180
+        && request.resource.data.updatedAt is timestamp;
+      allow delete: if owner(uid);
+    }
+
+    match /usernames/{normalized} {
+      allow read: if true;
+      allow create: if signedIn()
+        && normalized.matches('[a-z0-9_]{3,24}')
+        && !reservedUsername(normalized)
+        && request.resource.data.keys().hasOnly(['ownerUid','createdAt','updatedAt'])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt == request.time
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameNormalized == normalized
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.updatedAt == request.time;
+      allow update: if signedIn()
+        && !reservedUsername(normalized)
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameNormalized == normalized
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.updatedAt == request.time;
+      allow delete: if signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameNormalized != normalized;
+    }
+
+    match /userPrivate/{uid} {
+      allow read: if owner(uid);
+      allow create: if owner(uid) && request.resource.data.email is string && request.resource.data.email.size() <= 254 && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if owner(uid) && unchanged('email') && unchanged('createdAt') && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['savedRegion','savedCommune','showRegion','showCommune','showSavedCoffees','showDetailedStats','updatedAt']) && request.resource.data.updatedAt is timestamp;
+      allow delete: if owner(uid);
+    }
+
+    match /userPreferences/{uid} {
+      allow read: if owner(uid);
+      allow create, update: if owner(uid)
+        && request.resource.data.keys().hasOnly(['sweetness','acidity','body','intensity','fermentation','methods','favoriteFamilies','updatedAt'])
+        && validScore(request.resource.data.sweetness, 1)
+        && validScore(request.resource.data.acidity, 1)
+        && validScore(request.resource.data.body, 1)
+        && validScore(request.resource.data.intensity, 1)
+        && validScore(request.resource.data.fermentation, 0)
+        && request.resource.data.methods is list && request.resource.data.methods.size() >= 1 && request.resource.data.methods.size() <= 10
+        && request.resource.data.favoriteFamilies is list && request.resource.data.favoriteFamilies.size() <= 11
+        && request.resource.data.updatedAt is timestamp;
+      allow delete: if owner(uid);
+    }
+
+    match /roasters/{id} {
+      allow read: if true;
+      allow write: if admin();
+    }
+
+    match /coffees/{id} {
+      allow read: if resource.data.verificationStatus != 'archived' || admin();
+      allow create: if signedIn()
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.verificationStatus in ['community','pending_review']
+        && stringBetween(request.resource.data.name, 2, 100)
+        && validCoffeeImage()
+        && validPurchaseUrl()
+        && validCoffeeStoragePaths(id)
+        && request.resource.data.searchKeywords is list && request.resource.data.searchKeywords.size() <= 80;
+      allow update: if admin() || (signedIn() && resource.data.createdByUid == request.auth.uid
+        && unchanged('createdByUid') && unchanged('createdAt') && unchanged('verificationStatus')
+        && validCoffeeImage()
+        && validPurchaseUrl()
+        && validCoffeeStoragePaths(id)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','nameNormalized','roasterId','roasterName','country','roastedInCountry','roastMonth','originRegion','farm','producer','lotCode','varieties','process','altitudeMin','altitudeMax','harvestYear','roastLevel','roasterFlavorNotes','description','imageDataUrl','sourceImagePath','productImagePath','imageVariant','purchaseUrl','referencePrice','packageWeight','availabilityStatus','searchKeywords','updatedAt']));
+      allow delete: if admin();
+    }
+
+    match /cafeLogs/{id} {
+      allow read: if (resource.data.status == 'published' && canView(resource.data.userId, resource.data.visibility))
+        || (signedIn() && resource.data.userId == request.auth.uid) || admin();
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.visibility in ['public','followers','friends','private']
+        && request.resource.data.status in ['published','draft']
+        && stringBetween(request.resource.data.method, 1, 40)
+        && request.resource.data.tastingMode in ['simple','advanced']
+        && request.resource.data.blindTasting is bool
+        && request.resource.data.repurchase is bool
+        && request.resource.data.isPreferredRecipe == false
+        && request.resource.data.coffeeDose is number && request.resource.data.coffeeDose >= 0 && request.resource.data.coffeeDose <= 100
+        && request.resource.data.waterAmount is number && request.resource.data.waterAmount >= 0 && request.resource.data.waterAmount <= 2000
+        && (request.resource.data.tastingMode == 'simple' || (request.resource.data.coffeeDose >= 1 && request.resource.data.waterAmount >= 1 && request.resource.data.brewTimeSeconds >= 1))
+        && request.resource.data.temperature is number && request.resource.data.temperature >= 0 && request.resource.data.temperature <= 100
+        && validScore(request.resource.data.overallRating, 1)
+        && (request.resource.data.get('recipeRating', null) == null || validScore(request.resource.data.recipeRating, 1))
+        && (request.resource.data.get('coffeeRating', null) == null || validScore(request.resource.data.coffeeRating, 1))
+        && (request.resource.data.get('recipeId', null) == null || request.resource.data.recipeId is string)
+        && (request.resource.data.get('recipeVersionId', null) == null || request.resource.data.recipeVersionId is string)
+        && validScore(request.resource.data.sweetness, 1)
+        && validScore(request.resource.data.acidity, 1)
+        && validScore(request.resource.data.body, 1)
+        && validScore(request.resource.data.intensity, 1)
+        && validScore(request.resource.data.fermentation, 0)
+        && request.resource.data.descriptors is list && request.resource.data.descriptors.size() <= 12
+        && request.resource.data.flavorFamilies is list && request.resource.data.flavorFamilies.size() <= 8
+        && request.resource.data.personalNotes.size() <= 1000
+        && validBagReference() && validDerivation() && validExperimentReference()
+        && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if admin() || (signedIn() && resource.data.userId == request.auth.uid
+        && unchanged('userId') && unchanged('createdAt')
+        && unchanged('coffeeId') && unchanged('activeBagId') && unchanged('parentCafeLogId') && unchanged('rootCafeLogId') && unchanged('replicationType') && unchangedOptional('experimentId') && unchangedOptional('experimentOption')
+        && request.resource.data.visibility in ['public','followers','friends','private']
+        && request.resource.data.status in ['published','draft']
+        && stringBetween(request.resource.data.method, 1, 40)
+        && request.resource.data.tastingMode in ['simple','advanced']
+        && request.resource.data.blindTasting is bool
+        && request.resource.data.repurchase is bool
+        && request.resource.data.coffeeDose is number && request.resource.data.coffeeDose >= 0 && request.resource.data.coffeeDose <= 100
+        && request.resource.data.waterAmount is number && request.resource.data.waterAmount >= 0 && request.resource.data.waterAmount <= 2000
+        && (request.resource.data.tastingMode == 'simple' || (request.resource.data.coffeeDose >= 1 && request.resource.data.waterAmount >= 1 && request.resource.data.brewTimeSeconds >= 1))
+        && request.resource.data.temperature is number && request.resource.data.temperature >= 0 && request.resource.data.temperature <= 100
+        && validScore(request.resource.data.overallRating, 1)
+        && (request.resource.data.get('recipeRating', null) == null || validScore(request.resource.data.recipeRating, 1))
+        && (request.resource.data.get('coffeeRating', null) == null || validScore(request.resource.data.coffeeRating, 1))
+        && (request.resource.data.get('recipeId', null) == null || request.resource.data.recipeId is string)
+        && (request.resource.data.get('recipeVersionId', null) == null || request.resource.data.recipeVersionId is string)
+        && validScore(request.resource.data.sweetness, 1)
+        && validScore(request.resource.data.acidity, 1)
+        && validScore(request.resource.data.body, 1)
+        && validScore(request.resource.data.intensity, 1)
+        && validScore(request.resource.data.fermentation, 0)
+        && request.resource.data.descriptors is list && request.resource.data.descriptors.size() <= 12
+        && request.resource.data.flavorFamilies is list && request.resource.data.flavorFamilies.size() <= 8
+        && request.resource.data.personalNotes is string && request.resource.data.personalNotes.size() <= 1000
+        && (request.resource.data.isPreferredRecipe == resource.data.isPreferredRecipe
+          || (resource.data.activeBagId is string
+            && ((request.resource.data.isPreferredRecipe == true
+                && getAfter(/databases/$(database)/documents/activeBags/$(resource.data.activeBagId)).data.preferredCafeLogId == id)
+              || (request.resource.data.isPreferredRecipe == false
+                && getAfter(/databases/$(database)/documents/activeBags/$(resource.data.activeBagId)).data.preferredCafeLogId != id))))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['method','brewedAt','coffeeDose','waterAmount','ratio','temperature','brewTimeSeconds','grinder','grindSetting','filterType','waterDescription','pours','agitation','recipeText','tastingMode','blindTasting','overallRating','repurchase','sweetness','acidity','body','intensity','fermentation','aroma','balance','cleanliness','texture','aftertaste','complexity','uniformity','score100','flavorFamilies','descriptors','defects','personalNotes','visibility','status','isPreferredRecipe','updatedAt','recipeRating','coffeeRating','recipeId','recipeVersionId']));
+      allow delete: if signedIn() && (resource.data.userId == request.auth.uid || admin());
+    }
+
+    match /activeBags/{id} {
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid || admin());
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status in ['unopened','dialing_in','recipe_candidate','recipe_found','finished']
+        && request.resource.data.coffeeId is string
+        && (request.resource.data.initialWeightGrams == null || request.resource.data.initialWeightGrams is number)
+        && (request.resource.data.remainingWeightGrams == null || request.resource.data.remainingWeightGrams is number)
+        && (request.resource.data.initialWeightGrams == null || request.resource.data.initialWeightGrams >= 0)
+        && (request.resource.data.remainingWeightGrams == null || request.resource.data.remainingWeightGrams >= 0)
+        && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && unchanged('userId') && unchanged('coffeeId') && unchanged('createdAt')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['remainingWeightGrams','status','preferredCafeLogId','preferredAttemptId','preferredRecipeId','preferredRecipeVersionId','schemaVersion','updatedAt'])
+        && request.resource.data.status in ['unopened','dialing_in','recipe_candidate','recipe_found','finished']
+        && (request.resource.data.preferredCafeLogId == resource.data.preferredCafeLogId
+          || request.resource.data.preferredCafeLogId == null
+          || (request.resource.data.preferredCafeLogId is string
+            && getAfter(/databases/$(database)/documents/cafeLogs/$(request.resource.data.preferredCafeLogId)).data.userId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/cafeLogs/$(request.resource.data.preferredCafeLogId)).data.activeBagId == id))
+        && (request.resource.data.remainingWeightGrams == null || (request.resource.data.remainingWeightGrams is number && request.resource.data.remainingWeightGrams >= 0));
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /preferredRecipeHistory/{id} {
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid || admin());
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid
+        && get(/databases/$(database)/documents/activeBags/$(request.resource.data.activeBagId)).data.userId == request.auth.uid
+        && get(/databases/$(database)/documents/cafeLogs/$(request.resource.data.cafeLogId)).data.userId == request.auth.uid
+        && request.resource.data.createdAt is timestamp;
+      allow update, delete: if false;
+    }
+
+    match /reactions/{id} {
+      allow read: if resource.data.get('targetType', null) is string
+        && resource.data.get('targetId', null) is string
+        && canReadSocialTarget(resource.data.targetType, resource.data.targetId);
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['userId','targetId','targetType','reactionType','descriptor','createdAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.targetType in ['cafeLog','brewAttempt','recipe','brewCollaboration']
+        && request.resource.data.reactionType in ['useful','prepared','also_perceived','want_to_try','good_adjustment','interesting_finding']
+        && id == request.auth.uid + '_' + request.resource.data.targetId + '_' + request.resource.data.reactionType
+        && canReadSocialTarget(request.resource.data.targetType, request.resource.data.targetId)
+        && (request.resource.data.reactionType != 'also_perceived'
+          || (request.resource.data.targetType == 'cafeLog'
+            && request.resource.data.descriptor is string
+            && get(/databases/$(database)/documents/cafeLogs/$(request.resource.data.targetId)).data.descriptors.hasAny([request.resource.data.descriptor])))
+        && request.resource.data.createdAt == request.time;
+      allow delete: if directedLookupOwnedByAuth(id)
+        && (!exists(/databases/$(database)/documents/reactions/$(id))
+          || resource.data.userId == request.auth.uid);
+      allow update: if false;
+    }
+
+    match /experiments/{id} {
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid || admin());
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid
+        && request.resource.data.type in ['temperature','grind','ratio','method','agitation','time','recipe']
+        && request.resource.data.status == 'draft'
+        && request.resource.data.cafeLogAId == null && request.resource.data.cafeLogBId == null
+        && request.resource.data.preferredOption == null
+        && request.resource.data.controlledVariables is list && request.resource.data.controlledVariables.size() <= 8
+        && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && unchanged('userId') && unchanged('coffeeId') && unchanged('activeBagId') && unchanged('type') && unchanged('changedVariable') && unchanged('controlledVariables') && unchanged('createdAt')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cafeLogAId','cafeLogBId','preferredOption','conclusion','status','updatedAt'])
+        && request.resource.data.status in ['draft','in_progress','completed']
+        && (request.resource.data.preferredOption == null || request.resource.data.preferredOption in ['A','B','tie'])
+        && (request.resource.data.cafeLogAId == resource.data.cafeLogAId
+          || (request.resource.data.cafeLogAId is string
+            && getAfter(/databases/$(database)/documents/cafeLogs/$(request.resource.data.cafeLogAId)).data.userId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/cafeLogs/$(request.resource.data.cafeLogAId)).data.experimentId == id
+            && getAfter(/databases/$(database)/documents/cafeLogs/$(request.resource.data.cafeLogAId)).data.experimentOption == 'A'))
+        && (request.resource.data.cafeLogBId == resource.data.cafeLogBId
+          || (request.resource.data.cafeLogBId is string
+            && getAfter(/databases/$(database)/documents/cafeLogs/$(request.resource.data.cafeLogBId)).data.userId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/cafeLogs/$(request.resource.data.cafeLogBId)).data.experimentId == id
+            && getAfter(/databases/$(database)/documents/cafeLogs/$(request.resource.data.cafeLogBId)).data.experimentOption == 'B'));
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /coffeeLots/{id} {
+      allow read: if resource.data.verificationStatus != 'archived' || admin();
+      allow create: if signedIn()
+        && request.resource.data.createdByUserId == request.auth.uid
+        && request.resource.data.verificationStatus in ['community', 'pending_review']
+        && stringBetween(request.resource.data.commercialName, 2, 100)
+        && stringBetween(request.resource.data.coffeeId, 1, 120)
+        && stringBetween(request.resource.data.roasterId, 1, 120)
+        && stringBetween(request.resource.data.country, 2, 80)
+        && validShortList('varieties', 20) && validShortList('roasterFlavorNotes', 20)
+        && validSchemaVersion()
+        && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if admin() || (signedIn() && resource.data.createdByUserId == request.auth.uid
+        && unchanged('createdByUserId') && unchanged('createdAt') && unchanged('coffeeId') && unchanged('roasterId')
+        && unchanged('verificationStatus') && validShortList('varieties', 20) && validShortList('roasterFlavorNotes', 20)
+        && validSchemaVersion() && request.resource.data.updatedAt is timestamp);
+      allow delete: if false;
+    }
+
+    match /brewAttempts/{id} {
+      allow read: if (resource.data.status == 'published' && canView(resource.data.userId, resource.data.visibility))
+        || (signedIn() && resource.data.userId == request.auth.uid) || admin();
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && validVisibility() && request.resource.data.status in ['draft', 'published']
+        && request.resource.data.source in ['original','replication','adaptation','experiment','legacy']
+        && request.resource.data.dataOrigin in ['native','legacy']
+        && stringBetween(request.resource.data.coffeeId, 1, 120)
+        && stringBetween(request.resource.data.method, 1, 40)
+        && (request.resource.data.get('coffeeDoseGrams', null) == null || (request.resource.data.coffeeDoseGrams is number && request.resource.data.coffeeDoseGrams > 0 && request.resource.data.coffeeDoseGrams <= 100))
+        && (request.resource.data.get('waterInputGrams', null) == null || (request.resource.data.waterInputGrams is number && request.resource.data.waterInputGrams > 0 && request.resource.data.waterInputGrams <= 2000))
+        && (request.resource.data.get('waterTemperatureC', null) == null || (request.resource.data.waterTemperatureC is number && request.resource.data.waterTemperatureC >= 0 && request.resource.data.waterTemperatureC <= 100))
+        && validOptionalScore(request.resource.data.get('overallPreference', null))
+        && (request.resource.data.get('recipeRating', null) == null || validScore(request.resource.data.recipeRating, 1))
+        && (request.resource.data.get('coffeeRating', null) == null || validScore(request.resource.data.coffeeRating, 1))
+        && validOptionalScore(request.resource.data.get('technicalOutcome', null))
+        && validShortList('flavorFamilies', 12) && validShortList('descriptors', 20) && validShortList('defects', 12)
+        && request.resource.data.get('personalNotes', '').size() <= 2000
+        && (request.resource.data.get('activeBagId', null) == null || get(/databases/$(database)/documents/activeBags/$(request.resource.data.activeBagId)).data.userId == request.auth.uid)
+        && validSchemaVersion()
+        && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if (signedIn() && resource.data.userId == request.auth.uid && resource.data.status == 'draft'
+          && unchanged('userId') && unchanged('coffeeId') && unchanged('createdAt') && unchangedOptional('legacyCafeLogId')
+          && validVisibility() && request.resource.data.status in ['draft', 'published']
+          && validSchemaVersion() && request.resource.data.updatedAt is timestamp)
+        || (signedIn() && resource.data.userId == request.auth.uid && resource.data.status == 'published'
+          && request.resource.data.status == 'published'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'overallPreference','flavorFamilies','descriptors','personalNotes','updatedAt','recipeRating','coffeeRating'
+          ])
+          && validScore(request.resource.data.overallPreference, 1)
+          && (request.resource.data.get('recipeRating', null) == null || validScore(request.resource.data.recipeRating, 1))
+          && (request.resource.data.get('coffeeRating', null) == null || validScore(request.resource.data.coffeeRating, 1))
+          && validShortList('flavorFamilies', 12) && validShortList('descriptors', 20)
+          && request.resource.data.get('personalNotes', '') is string
+          && request.resource.data.get('personalNotes', '').size() <= 2000
+          && request.resource.data.updatedAt is timestamp);
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid && resource.data.status == 'draft';
+    }
+
+    match /brewSessions/{id} {
+      allow read: if (signedIn() && resource.data.userId == request.auth.uid) || admin() || publicBrewSession(resource.data);
+      allow create: if signedIn()
+        && request.resource.data.id == id
+        && request.resource.data.userId == request.auth.uid
+        && validBrewSessionDocument();
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.coffeeId == resource.data.coffeeId
+        && request.resource.data.recipeId == resource.data.recipeId
+        && request.resource.data.recipeVersionId == resource.data.recipeVersionId
+        && unchangedOptional('activeBagId')
+        && unchangedOptional('brewSetupId')
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.eventCount >= resource.data.eventCount
+        && (resource.data.get('inventoryDeductedAt', null) == null
+          || request.resource.data.get('inventoryDeductedAt', null) == resource.data.inventoryDeductedAt)
+        && (resource.data.get('inventoryDeductedDoseGrams', null) == null
+          || request.resource.data.get('inventoryDeductedDoseGrams', null) == resource.data.inventoryDeductedDoseGrams)
+        && (resource.data.status != 'completed' || request.resource.data.status == 'completed')
+        && (resource.data.status != 'aborted' || request.resource.data.status == 'aborted')
+        && validBrewSessionDocument();
+      allow delete: if false;
+
+      match /events/{eventSlot} {
+        allow read: if (signedIn() && get(/databases/$(database)/documents/brewSessions/$(id)).data.userId == request.auth.uid)
+          || admin() || publicBrewSession(get(/databases/$(database)/documents/brewSessions/$(id)).data);
+        allow create: if signedIn()
+          && eventSlot.matches('([0-9]|[1-5][0-9]|6[0-3])')
+          && getAfter(/databases/$(database)/documents/brewSessions/$(id)).data.userId == request.auth.uid
+          && request.resource.data.eventIndex < getAfter(/databases/$(database)/documents/brewSessions/$(id)).data.eventCount
+          && validBrewSessionEvent();
+        allow update: if signedIn()
+          && get(/databases/$(database)/documents/brewSessions/$(id)).data.userId == request.auth.uid
+          && request.resource.data == resource.data;
+        allow delete: if false;
+      }
+    }
+
+    match /recipes/{id} {
+      allow read: if canView(resource.data.authorId, resource.data.visibility)
+        || (signedIn() && resource.data.authorId == request.auth.uid) || admin();
+      allow create: if signedIn() && request.resource.data.authorId == request.auth.uid
+        && validVisibility() && validRecipeStatus()
+        && stringBetween(request.resource.data.coffeeId, 1, 120)
+        && stringBetween(request.resource.data.method, 1, 40)
+        && stringBetween(request.resource.data.title, 2, 100)
+        && stringBetween(request.resource.data.objective, 2, 500)
+        && request.resource.data.get('description', '').size() <= 2000
+        && request.resource.data.get('slug', '').size() <= 100
+        && ((request.resource.data.get('parentRecipeId', null) == null
+            && request.resource.data.rootRecipeId == id
+            && request.resource.data.get('forkedFromRecipeId', null) == null)
+          || (request.resource.data.parentRecipeId is string
+            && request.resource.data.forkedFromRecipeId == request.resource.data.parentRecipeId
+            && canView(
+              get(/databases/$(database)/documents/recipes/$(request.resource.data.parentRecipeId)).data.authorId,
+              get(/databases/$(database)/documents/recipes/$(request.resource.data.parentRecipeId)).data.visibility
+            )
+            && request.resource.data.rootRecipeId == get(/databases/$(database)/documents/recipes/$(request.resource.data.parentRecipeId)).data.rootRecipeId))
+        && validSchemaVersion()
+        && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if signedIn() && resource.data.authorId == request.auth.uid
+        && unchanged('authorId') && unchanged('coffeeId') && unchanged('rootRecipeId') && unchanged('createdAt')
+        && unchangedOptional('parentRecipeId') && unchangedOptional('forkedFromRecipeId') && unchangedOptional('forkedFromVersionId')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','slug','description','objective','method','visibility','status','currentVersionId','publishedAt','updatedAt'])
+        && validRecipeStatus()
+        && validVisibility() && validSchemaVersion() && request.resource.data.updatedAt is timestamp;
+      allow delete: if false;
+    }
+
+    match /recipeVersions/{id} {
+      allow read: if canView(
+          get(/databases/$(database)/documents/recipes/$(resource.data.recipeId)).data.authorId,
+          get(/databases/$(database)/documents/recipes/$(resource.data.recipeId)).data.visibility
+        )
+        || (signedIn() && get(/databases/$(database)/documents/recipes/$(resource.data.recipeId)).data.authorId == request.auth.uid) || admin();
+      allow create: if signedIn()
+        && request.resource.data.createdByUserId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/recipes/$(request.resource.data.recipeId)).data.authorId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/recipes/$(request.resource.data.recipeId)).data.currentVersionId == id
+        && request.resource.data.versionNumber is int && request.resource.data.versionNumber >= 1
+        && request.resource.data.get('versionLabel', '').size() <= 20
+        && request.resource.data.parameters is map
+        && request.resource.data.parameters.coffeeDoseGrams is number && request.resource.data.parameters.coffeeDoseGrams > 0 && request.resource.data.parameters.coffeeDoseGrams <= 100
+        && request.resource.data.parameters.waterInputGrams is number && request.resource.data.parameters.waterInputGrams > 0 && request.resource.data.parameters.waterInputGrams <= 5000
+        && request.resource.data.get('status', 'experimental') in ['experimental','candidate','stable','archived']
+        && validRecipeSteps()
+        && stringBetween(request.resource.data.changeSummary, 1, 500)
+        && validSchemaVersion() && request.resource.data.createdAt is timestamp;
+      allow update, delete: if false;
+    }
+
+    match /recipeReplications/{id} {
+      allow read: if true;
+      allow create: if signedIn()
+        && request.resource.data.replicatingUserId == request.auth.uid
+        && request.resource.data.replicationType in ['exact','adapted']
+        && request.resource.data.comparability in ['high','medium','low']
+        && getAfter(/databases/$(database)/documents/brewAttempts/$(request.resource.data.brewAttemptId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/brewAttempts/$(request.resource.data.brewAttemptId)).data.recipeId == request.resource.data.recipeId
+        && getAfter(/databases/$(database)/documents/brewAttempts/$(request.resource.data.brewAttemptId)).data.recipeVersionId == request.resource.data.recipeVersionId
+        && validShortList('changedFields', 30)
+        && request.resource.data.get('notes', '').size() <= 1000
+        && validSchemaVersion() && request.resource.data.createdAt is timestamp;
+      allow update, delete: if false;
+    }
+
+    match /equipment/{id} {
+      allow read: if true;
+      allow write: if admin();
+    }
+    match /equipmentCatalog/{id} {
+      allow read: if true;
+      allow write: if admin();
+    }
+
+    match /userEquipment/{id} {
+      allow read: if resource.data.isPublic == true || (signedIn() && resource.data.userId == request.auth.uid) || admin();
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid
+        && request.resource.data.get('type', 'other') in ['grinder','dripper','espresso_machine','scale','kettle','filter','vessel','refractometer','thermometer','aeropress','french_press','other']
+        && stringBetween(request.resource.data.get('brand', 'No informada'), 1, 100)
+        && stringBetween(request.resource.data.get('model', 'No informado'), 1, 100)
+        && request.resource.data.get('calibrationNotes', '').size() <= 1000
+        && request.resource.data.get('modifications', '').size() <= 1000
+        && validSchemaVersion()
+        && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && unchanged('userId') && unchangedOptional('equipmentId') && unchangedOptional('equipmentCatalogId') && unchanged('createdAt')
+        && request.resource.data.get('calibrationNotes', '').size() <= 1000
+        && request.resource.data.get('modifications', '').size() <= 1000
+        && validSchemaVersion()
+        && request.resource.data.updatedAt is timestamp;
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /brewSetups/{id} {
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid || admin());
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid
+        && stringBetween(request.resource.data.name, 2, 80)
+        && stringBetween(request.resource.data.method, 1, 40)
+        && request.resource.data.additionalEquipmentIds is list && request.resource.data.additionalEquipmentIds.size() <= 12
+        && validSchemaVersion() && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && unchanged('userId') && unchanged('createdAt')
+        && request.resource.data.additionalEquipmentIds is list && request.resource.data.additionalEquipmentIds.size() <= 12
+        && validSchemaVersion() && request.resource.data.updatedAt is timestamp;
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /brewPlans/{id} {
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid || admin());
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status in ['draft','ready','used','discarded']
+        && request.resource.data.adaptationType in ['exact','equipment_substitution','parameter_adjustment','full_adaptation']
+        && request.resource.data.equipmentMappings is list && request.resource.data.equipmentMappings.size() <= 16
+        && request.resource.data.parameterOverrides is list && request.resource.data.parameterOverrides.size() <= 32
+        && request.resource.data.adaptedSteps is list && request.resource.data.adaptedSteps.size() <= 32
+        && get(/databases/$(database)/documents/recipes/$(request.resource.data.sourceRecipeId)).data.currentVersionId is string
+        && validSchemaVersion() && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && unchanged('userId') && unchanged('sourceRecipeId') && unchanged('sourceRecipeVersionId') && unchanged('createdAt')
+        && request.resource.data.status in ['draft','ready','used','discarded']
+        && request.resource.data.adaptedSteps is list && request.resource.data.adaptedSteps.size() <= 32
+        && validSchemaVersion() && request.resource.data.updatedAt is timestamp;
+      allow delete: if false;
+    }
+
+    match /recipeEvaluations/{id} {
+      allow read: if true;
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid
+        && id == request.auth.uid + '_' + request.resource.data.brewAttemptId
+        && request.resource.data.replicationType in ['exact','adapted']
+        && validScore(request.resource.data.overallPreference, 1)
+        && (request.resource.data.get('recipeRating', null) == null || validScore(request.resource.data.recipeRating, 1))
+        && (request.resource.data.get('executionEase', null) == null || validScore(request.resource.data.executionEase, 1))
+        && request.resource.data.changedFields is list && request.resource.data.changedFields.size() <= 30
+        && request.resource.data.get('comment', '').size() <= 1000
+        && getAfter(/databases/$(database)/documents/brewAttempts/$(request.resource.data.brewAttemptId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/brewAttempts/$(request.resource.data.brewAttemptId)).data.recipeId == request.resource.data.recipeId
+        && getAfter(/databases/$(database)/documents/brewAttempts/$(request.resource.data.brewAttemptId)).data.recipeVersionId == request.resource.data.recipeVersionId
+        && validSchemaVersion() && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && unchanged('userId') && unchanged('recipeId') && unchanged('recipeVersionId') && unchanged('brewAttemptId') && unchanged('createdAt')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['overallPreference','comment','updatedAt','recipeRating'])
+        && validScore(request.resource.data.overallPreference, 1)
+        && (request.resource.data.get('recipeRating', null) == null || validScore(request.resource.data.recipeRating, 1))
+        && request.resource.data.get('comment', '') is string && request.resource.data.get('comment', '').size() <= 1000
+        && validSchemaVersion() && request.resource.data.updatedAt is timestamp;
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /savedRecipes/{id} {
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid
+        && id == request.auth.uid + '_' + request.resource.data.recipeId;
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+      allow update: if false;
+    }
+
+    match /brewIssues/{id} {
+      allow read: if resource.data.visibility == 'public' || (signedIn() && resource.data.userId == request.auth.uid) || admin();
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid
+        && validVisibility() && request.resource.data.status == 'open'
+        && stringBetween(request.resource.data.coffeeId, 1, 120)
+        && stringBetween(request.resource.data.issueType, 2, 60)
+        && stringBetween(request.resource.data.title, 2, 120)
+        && stringBetween(request.resource.data.description, 2, 1500)
+        && validSchemaVersion()
+        && request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && unchanged('userId') && unchanged('coffeeId') && unchanged('createdAt')
+        && request.resource.data.status in ['open','testing','resolved','closed_without_conclusion']
+        && validVisibility() && validSchemaVersion() && request.resource.data.updatedAt is timestamp;
+      allow delete: if false;
+    }
+
+    match /issueProposals/{id} {
+      allow read: if true;
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid
+        && get(/databases/$(database)/documents/brewIssues/$(request.resource.data.issueId)).data.visibility == 'public'
+        && stringBetween(request.resource.data.proposal, 2, 1500)
+        && stringBetween(request.resource.data.variableToChange, 1, 100)
+        && validShortList('controlledVariables', 20)
+        && validSchemaVersion() && request.resource.data.createdAt is timestamp;
+      allow update, delete: if false;
+    }
+
+    match /analysisMethodVersions/{id} {
+      allow read: if true;
+      allow write: if admin();
+    }
+
+    match /socialRateLimits/{id} {
+      allow get: if admin() || ownRateLimitId(id);
+      allow list: if admin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid','action','windowStartedAt','count','lastOperationId','updatedAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.action in ['friend_request','invitation_internal','invitation_external','comment']
+        && id == request.auth.uid + '_' + request.resource.data.action
+        && request.resource.data.windowStartedAt == request.time
+        && request.resource.data.count == 1
+        && stringBetween(request.resource.data.lastOperationId, 1, 200)
+        && request.resource.data.updatedAt == request.time;
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.action == resource.data.action
+        && id == request.auth.uid + '_' + resource.data.action
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['windowStartedAt','count','lastOperationId','updatedAt'])
+        && request.resource.data.lastOperationId != resource.data.lastOperationId
+        && stringBetween(request.resource.data.lastOperationId, 1, 200)
+        && request.resource.data.updatedAt == request.time
+        && ((request.time < resource.data.windowStartedAt + rateLimitWindow(resource.data.action)
+            && request.resource.data.windowStartedAt == resource.data.windowStartedAt
+            && request.resource.data.count == resource.data.count + 1
+            && request.resource.data.count <= rateLimitMax(resource.data.action))
+          || (request.time >= resource.data.windowStartedAt + rateLimitWindow(resource.data.action)
+            && request.resource.data.windowStartedAt == request.time
+            && request.resource.data.count == 1));
+      allow delete: if false;
+    }
+
+    match /blocks/{id} {
+      allow get: if admin() || (relationshipLookupId(id)
+        && (!exists(/databases/$(database)/documents/blocks/$(id))
+          || request.auth.uid in [resource.data.blockerId, resource.data.blockedId]));
+      allow list: if admin() || (signedIn()
+        && (resource.data.get('blockerId', '') == request.auth.uid
+          || resource.data.get('blockedId', '') == request.auth.uid));
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['blockerId','blockedId','reason','createdAt'])
+        && request.resource.data.blockerId == request.auth.uid
+        && request.resource.data.blockedId is string
+        && request.resource.data.blockedId != request.auth.uid
+        && id == request.auth.uid + '_' + request.resource.data.blockedId
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.blockedId))
+        && request.resource.data.get('reason', '') is string
+        && request.resource.data.get('reason', '').size() <= 120
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if directedLookupOwnedByAuth(id)
+        && (!exists(/databases/$(database)/documents/blocks/$(id))
+          || resource.data.blockerId == request.auth.uid);
+    }
+
+    match /friendRequests/{id} {
+      allow get: if admin() || (relationshipLookupId(id)
+        && (!exists(/databases/$(database)/documents/friendRequests/$(id))
+          || resource.data.get('senderId', '') == request.auth.uid
+          || resource.data.get('receiverId', '') == request.auth.uid));
+      allow list: if admin() || (signedIn()
+        && (resource.data.get('senderId', '') == request.auth.uid
+          || resource.data.get('receiverId', '') == request.auth.uid));
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['senderId','receiverId','status','createdAt','respondedAt'])
+        && request.resource.data.senderId == request.auth.uid
+        && request.resource.data.receiverId is string
+        && request.resource.data.receiverId != request.auth.uid
+        && id == request.auth.uid + '_' + request.resource.data.receiverId
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.get('respondedAt', null) == null
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.receiverId))
+        && !blockedEitherWay(request.auth.uid, request.resource.data.receiverId)
+        && (!exists(/databases/$(database)/documents/friendRequests/$(request.resource.data.receiverId + '_' + request.auth.uid))
+          || (get(/databases/$(database)/documents/friendRequests/$(request.resource.data.receiverId + '_' + request.auth.uid)).data.status != 'pending'
+            && !areFriends(request.auth.uid, request.resource.data.receiverId)))
+        && !areFriends(request.auth.uid, request.resource.data.receiverId)
+        && rateLimitConsumed('friend_request', id);
+      allow update: if signedIn()
+        && request.resource.data.senderId == resource.data.senderId
+        && request.resource.data.receiverId == resource.data.receiverId
+        && ((resource.data.status == 'pending'
+            && request.resource.data.createdAt == resource.data.createdAt
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','respondedAt'])
+            && request.resource.data.respondedAt == request.time
+            && ((request.auth.uid == resource.data.senderId
+                && request.resource.data.status == 'cancelled')
+              || (request.auth.uid == resource.data.receiverId
+                && request.resource.data.status == 'rejected')
+              || (request.auth.uid == resource.data.receiverId
+                && request.resource.data.status == 'accepted'
+                && !blockedEitherWay(resource.data.senderId, resource.data.receiverId)
+                && existsAfter(/databases/$(database)/documents/friendships/$(id))
+                && getAfter(/databases/$(database)/documents/friendships/$(id)).data.status == 'active'
+                && getAfter(/databases/$(database)/documents/friendships/$(id)).data.memberIds == [resource.data.senderId, resource.data.receiverId])))
+          || (resource.data.status in ['cancelled', 'rejected', 'accepted']
+            && request.auth.uid == resource.data.senderId
+            && request.resource.data.status == 'pending'
+            && request.resource.data.createdAt == request.time
+            && request.resource.data.get('respondedAt', null) == null
+            && !blockedEitherWay(request.auth.uid, resource.data.receiverId)
+            && !areFriends(request.auth.uid, resource.data.receiverId)
+            && rateLimitConsumed('friend_request', id)));
+      allow delete: if relationshipLookupId(id)
+        && ((!exists(/databases/$(database)/documents/friendRequests/$(id)))
+          || (request.auth.uid in [resource.data.senderId, resource.data.receiverId]
+            && existsAfter(/databases/$(database)/documents/blocks/$(request.auth.uid + '_' + (request.auth.uid == resource.data.senderId ? resource.data.receiverId : resource.data.senderId)))
+            && getAfter(/databases/$(database)/documents/blocks/$(request.auth.uid + '_' + (request.auth.uid == resource.data.senderId ? resource.data.receiverId : resource.data.senderId))).data.blockerId == request.auth.uid));
+    }
+
+    match /friendships/{id} {
+      allow get: if admin() || (relationshipLookupId(id)
+        && (!exists(/databases/$(database)/documents/friendships/$(id))
+          || (resource.data.memberIds is list
+            && resource.data.memberIds.size() == 2
+            && resource.data.memberIds.hasAny([request.auth.uid]))));
+      allow list: if admin() || (signedIn()
+        && request.auth.uid in resource.data.memberIds);
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['memberIds','status','createdAt','invitationId'])
+        && request.resource.data.memberIds is list
+        && request.resource.data.memberIds.size() == 2
+        && request.resource.data.memberIds[0] != request.resource.data.memberIds[1]
+        && request.resource.data.status == 'active'
+        && request.resource.data.createdAt == request.time
+        && !blockedEitherWay(request.resource.data.memberIds[0], request.resource.data.memberIds[1])
+        && ((request.resource.data.get('invitationId', null) == null
+            && exists(/databases/$(database)/documents/friendRequests/$(id))
+            && get(/databases/$(database)/documents/friendRequests/$(id)).data.status == 'pending'
+            && get(/databases/$(database)/documents/friendRequests/$(id)).data.senderId == request.resource.data.memberIds[0]
+            && get(/databases/$(database)/documents/friendRequests/$(id)).data.receiverId == request.resource.data.memberIds[1]
+            && request.auth.uid == request.resource.data.memberIds[1]
+            && getAfter(/databases/$(database)/documents/friendRequests/$(id)).data.status == 'accepted'
+            && !activeFriendshipAt(request.resource.data.memberIds[1] + '_' + request.resource.data.memberIds[0], request.resource.data.memberIds[0], request.resource.data.memberIds[1]))
+          || (request.resource.data.get('invitationId', null) is string
+            && validInvitationFriendship(request.resource.data, id)));
+      allow update: if false;
+      allow delete: if relationshipLookupId(id)
+        && (!exists(/databases/$(database)/documents/friendships/$(id))
+          || (resource.data.memberIds is list && resource.data.memberIds.hasAny([request.auth.uid])));
+    }
+
+    match /socialInvitations/{id} {
+      allow get: if admin()
+        || (signedIn() && (resource.data.inviterId == request.auth.uid
+          || resource.data.get('recipientUserId', null) == request.auth.uid))
+        || (resource.data.delivery == 'external'
+          && resource.data.tokenHash == id
+          && validInvitationSnapshot(resource.data.publicSnapshot)
+          && (!signedIn() || !blockedEitherWay(request.auth.uid, resource.data.inviterId)));
+      allow list: if admin() || (signedIn()
+        && (resource.data.inviterId == request.auth.uid
+          || resource.data.get('recipientUserId', null) == request.auth.uid));
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'inviterId','delivery','type','recipientUserId','tokenHash','status','expiresAt','maxUses','usedCount','acceptedByIds',
+          'publicSnapshot','recipeId','recipeVersionId','brewId','coffeeId','challengeId','brewSessionId','collaborationId','comparisonId',
+          'createdAt','updatedAt','acceptedAt','revokedAt'
+        ])
+        && request.resource.data.inviterId == request.auth.uid
+        && request.resource.data.delivery in ['internal','external']
+        && request.resource.data.type in ['friend','brew_recipe','try_coffee','compare_versions','join_challenge','join_brew_session']
+        && request.resource.data.status == 'active'
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt <= request.time + duration.value(30, 'd')
+        && request.resource.data.maxUses is int
+        && request.resource.data.maxUses >= 1
+        && request.resource.data.maxUses <= 20
+        && request.resource.data.usedCount == 0
+        && request.resource.data.acceptedByIds is list
+        && request.resource.data.acceptedByIds.size() == 0
+        && request.resource.data.get('acceptedAt', null) == null
+        && request.resource.data.get('revokedAt', null) == null
+        && validInvitationSnapshot(request.resource.data.publicSnapshot)
+        && validInvitationSource(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (request.resource.data.delivery == 'internal'
+          ? (id.size() >= 20 && id.size() <= 160
+            && request.resource.data.get('tokenHash', null) == null
+            && request.resource.data.recipientUserId is string
+            && request.resource.data.recipientUserId != request.auth.uid
+            && exists(/databases/$(database)/documents/users/$(request.resource.data.recipientUserId))
+            && !blockedEitherWay(request.auth.uid, request.resource.data.recipientUserId)
+            && acceptsInternalInvitation(request.auth.uid, request.resource.data.recipientUserId)
+            && rateLimitConsumed('invitation_internal', id))
+          : (request.resource.data.tokenHash is string
+            && request.resource.data.tokenHash.matches('[a-f0-9]{64}')
+            && id == request.resource.data.tokenHash
+            && request.resource.data.get('recipientUserId', null) == null
+            && rateLimitConsumed('invitation_external', id)));
+      allow update: if signedIn()
+        && request.resource.data.inviterId == resource.data.inviterId
+        && request.resource.data.delivery == resource.data.delivery
+        && request.resource.data.type == resource.data.type
+        && request.resource.data.get('recipientUserId', null) == resource.data.get('recipientUserId', null)
+        && request.resource.data.get('tokenHash', null) == resource.data.get('tokenHash', null)
+        && request.resource.data.expiresAt == resource.data.expiresAt
+        && request.resource.data.maxUses == resource.data.maxUses
+        && request.resource.data.publicSnapshot == resource.data.publicSnapshot
+        && request.resource.data.createdAt == resource.data.createdAt
+        && !blockedEitherWay(request.auth.uid, resource.data.inviterId)
+        && ((request.auth.uid == resource.data.inviterId
+            && resource.data.status == 'active'
+            && request.resource.data.status == 'revoked'
+            && request.resource.data.usedCount == resource.data.usedCount
+            && request.resource.data.acceptedByIds == resource.data.acceptedByIds
+            && request.resource.data.revokedAt == request.time
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','revokedAt','updatedAt']))
+          || (request.auth.uid == resource.data.inviterId
+            && resource.data.status == 'active'
+            && request.time >= resource.data.expiresAt
+            && request.resource.data.status == 'expired'
+            && request.resource.data.usedCount == resource.data.usedCount
+            && request.resource.data.acceptedByIds == resource.data.acceptedByIds
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt']))
+          || (resource.data.status == 'active'
+            && request.time < resource.data.expiresAt
+            && request.auth.uid != resource.data.inviterId
+            && (resource.data.delivery == 'external'
+              || resource.data.recipientUserId == request.auth.uid)
+            && !resource.data.acceptedByIds.hasAny([request.auth.uid])
+            && resource.data.usedCount < resource.data.maxUses
+            && request.resource.data.usedCount == resource.data.usedCount + 1
+            && request.resource.data.acceptedByIds is list
+            && request.resource.data.acceptedByIds.size() == resource.data.acceptedByIds.size() + 1
+            && request.resource.data.acceptedByIds.hasAll(resource.data.acceptedByIds)
+            && request.resource.data.acceptedByIds.hasAny([request.auth.uid])
+            && request.resource.data.acceptedAt == request.time
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.status == (request.resource.data.usedCount == resource.data.maxUses ? 'accepted' : 'active')
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','usedCount','acceptedByIds','acceptedAt','updatedAt']))
+          || (resource.data.delivery == 'internal'
+            && resource.data.status == 'active'
+            && resource.data.recipientUserId == request.auth.uid
+            && request.resource.data.status == 'declined'
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt'])));
+      allow delete: if false;
+    }
+
+    match /notifications/{id} {
+      allow get: if admin() || (signedIn()
+        && request.auth.uid in [resource.data.recipientId, resource.data.actorId]);
+      allow list: if admin() || (signedIn() && resource.data.recipientId == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['recipientId','actorId','type','sourceType','sourceId','title','body','route','createdAt','readAt'])
+        && request.resource.data.actorId == request.auth.uid
+        && request.resource.data.recipientId is string
+        && request.resource.data.recipientId != request.auth.uid
+        && request.resource.data.type in ['friend_request','friend_request_accepted','invitation','invitation_accepted','comment','reaction','collaboration_updated','recipe_version_created']
+        && request.resource.data.sourceType in ['friendRequest','socialInvitation','comment','reaction','brewCollaboration','recipeVersion']
+        && id == request.resource.data.recipientId + '_' + request.resource.data.sourceType + '_' + request.resource.data.sourceId + '_' + request.resource.data.type
+          + ((request.resource.data.type == 'invitation_accepted'
+              || (request.resource.data.type == 'collaboration_updated'
+                && request.resource.data.sourceType == 'brewCollaboration'
+                && existsAfter(/databases/$(database)/documents/brewCollaborations/$(request.resource.data.sourceId))
+                && getAfter(/databases/$(database)/documents/brewCollaborations/$(request.resource.data.sourceId)).data.hostId == request.resource.data.recipientId
+                && request.resource.data.actorId != request.resource.data.recipientId))
+            ? '_' + request.resource.data.actorId
+            : '')
+        && stringBetween(request.resource.data.title, 1, 120)
+        && request.resource.data.get('body', '') is string
+        && request.resource.data.get('body', '').size() <= 300
+        && stringBetween(request.resource.data.route, 1, 300)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.readAt == null
+        && !blockedEitherWay(request.resource.data.actorId, request.resource.data.recipientId)
+        && validNotificationSource(request.resource.data);
+      allow update: if signedIn()
+        && resource.data.recipientId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
+        && request.resource.data.readAt == request.time;
+      allow delete: if false;
+    }
+
+    match /socialActivities/{id} {
+      allow read: if canView(resource.data.actorId, resource.data.visibility) || admin();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['actorId','type','sourceType','sourceId','visibility','summary','route','createdAt'])
+        && request.resource.data.actorId == request.auth.uid
+        && request.resource.data.type in ['brew_completed','recipe_version_created','invitation_accepted','comparison_created','comment_created']
+        && request.resource.data.sourceType in ['cafeLog','brewAttempt','recipeVersion','brewCollaboration','socialInvitation']
+        && request.resource.data.visibility in ['public','followers','friends']
+        && id == request.auth.uid + '_' + request.resource.data.sourceType + '_' + request.resource.data.sourceId + '_' + request.resource.data.type
+        && request.resource.data.get('summary', '') is string
+        && request.resource.data.get('summary', '').size() <= 300
+        && stringBetween(request.resource.data.route, 1, 300)
+        && request.resource.data.createdAt == request.time
+        && validActivitySource(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /brewCollaborations/{id} {
+      allow read: if canReadCollaboration(resource.data) || admin();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['id','hostId','participantIds','visibility','status','recipeId','recipeVersionId','coffeeId','title','createdAt','updatedAt','completedAt'])
+        && request.resource.data.id == id
+        && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.participantIds == [request.auth.uid]
+        && request.resource.data.visibility in ['friends','private']
+        && request.resource.data.status == 'planned'
+        && stringBetween(request.resource.data.recipeId, 1, 120)
+        && stringBetween(request.resource.data.recipeVersionId, 1, 120)
+        && request.resource.data.get('coffeeId', '') is string
+        && request.resource.data.get('coffeeId', '').size() <= 120
+        && stringBetween(request.resource.data.title, 2, 120)
+        && request.resource.data.get('completedAt', null) == null
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && exists(/databases/$(database)/documents/recipes/$(request.resource.data.recipeId))
+        && canView(
+          get(/databases/$(database)/documents/recipes/$(request.resource.data.recipeId)).data.authorId,
+          get(/databases/$(database)/documents/recipes/$(request.resource.data.recipeId)).data.visibility
+        );
+      allow update: if signedIn()
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.hostId == resource.data.hostId
+        && request.resource.data.recipeId == resource.data.recipeId
+        && request.resource.data.recipeVersionId == resource.data.recipeVersionId
+        && request.resource.data.get('coffeeId', null) == resource.data.get('coffeeId', null)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.visibility in ['friends','private']
+        && request.resource.data.participantIds is list
+        && request.resource.data.participantIds.size() <= 12
+        && !blockedEitherWay(request.auth.uid, resource.data.hostId)
+        && ((request.auth.uid == resource.data.hostId
+            && request.resource.data.participantIds == resource.data.participantIds
+            && request.resource.data.status in ['planned','active','completed','cancelled']
+            && ((resource.data.status == 'planned' && request.resource.data.status in ['planned','active','cancelled'])
+              || (resource.data.status == 'active' && request.resource.data.status in ['active','completed','cancelled'])
+              || request.resource.data.status == resource.data.status)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visibility','status','title','completedAt','updatedAt'])
+            && (request.resource.data.status == 'completed'
+              ? request.resource.data.completedAt == request.time
+              : request.resource.data.get('completedAt', null) == resource.data.get('completedAt', null))
+            && request.resource.data.updatedAt == request.time)
+          || (request.auth.uid != resource.data.hostId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participantIds','updatedAt'])
+            && !resource.data.participantIds.hasAny([request.auth.uid])
+            && request.resource.data.participantIds.size() == resource.data.participantIds.size() + 1
+            && request.resource.data.participantIds.hasAll(resource.data.participantIds)
+            && request.resource.data.participantIds.hasAny([request.auth.uid])
+            && ((exists(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid))
+                && get(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid)).data.invitationStatus == 'invited'
+                && getAfter(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid)).data.invitationStatus == 'accepted')
+              || (!exists(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid))
+                && existsAfter(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid))
+                && getAfter(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid)).data.userId == request.auth.uid
+                && getAfter(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid)).data.role == 'participant'
+                && getAfter(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid)).data.invitationStatus == 'accepted'
+                && validExternalJoinAcceptance(
+                  getAfter(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid)).data.invitationId,
+                  id,
+                  request.auth.uid
+                )))
+            && request.resource.data.updatedAt == request.time)
+          || (request.auth.uid != resource.data.hostId
+            && resource.data.participantIds.hasAny([request.auth.uid])
+            && request.resource.data.participantIds == resource.data.participantIds
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['updatedAt'])
+            && request.resource.data.updatedAt == request.time
+            && exists(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid))
+            && get(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid)).data.invitationStatus == 'accepted'
+            && getAfter(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid)).data.invitationStatus == 'completed'
+            && getAfter(/databases/$(database)/documents/brewCollaborations/$(id)/participants/$(request.auth.uid)).data.completedAt == request.time));
+      allow delete: if false;
+
+      match /participants/{participantUid} {
+        allow read: if (signedIn() && participantUid == request.auth.uid)
+          || canReadCollaboration(
+            get(/databases/$(database)/documents/brewCollaborations/$(id)).data
+          ) || admin();
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['invitationId','userId','displayNameSnapshot','photoUrlSnapshot','role','invitationStatus','equipmentSnapshot','parameters','score','sensoryNotes','comment','photoUrl','brewSessionId','brewAttemptId','joinedAt','completedAt','createdAt','updatedAt'])
+          && request.resource.data.userId == participantUid
+          && stringBetween(request.resource.data.displayNameSnapshot, 1, 60)
+          && request.resource.data.get('photoUrlSnapshot', '') is string
+          && request.resource.data.get('photoUrlSnapshot', '').size() <= 1000
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && validParticipantPayload(request.resource.data)
+          && ((getAfter(/databases/$(database)/documents/brewCollaborations/$(id)).data.hostId == request.auth.uid
+              && request.resource.data.get('invitationId', null) == null
+              && ((participantUid == request.auth.uid
+                  && request.resource.data.role == 'host'
+                  && request.resource.data.invitationStatus == 'accepted')
+                || (participantUid != request.auth.uid
+                  && request.resource.data.role == 'participant'
+                  && request.resource.data.invitationStatus == 'invited'
+                  && areFriends(request.auth.uid, participantUid)
+                  && !getAfter(/databases/$(database)/documents/brewCollaborations/$(id)).data.participantIds.hasAny([participantUid]))))
+            || (participantUid == request.auth.uid
+              && getAfter(/databases/$(database)/documents/brewCollaborations/$(id)).data.hostId != request.auth.uid
+              && request.resource.data.role == 'participant'
+              && request.resource.data.invitationStatus == 'accepted'
+              && request.resource.data.joinedAt == request.time
+              && getAfter(/databases/$(database)/documents/brewCollaborations/$(id)).data.participantIds.hasAny([request.auth.uid])
+              && validExternalJoinAcceptance(request.resource.data.invitationId, id, request.auth.uid)));
+        allow update: if signedIn()
+          && participantUid == request.auth.uid
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invitationStatus','equipmentSnapshot','parameters','score','sensoryNotes','comment','photoUrl','brewSessionId','brewAttemptId','joinedAt','completedAt','updatedAt'])
+          && validParticipantPayload(request.resource.data)
+          && request.resource.data.updatedAt == request.time
+          && ((resource.data.invitationStatus == 'invited'
+              && request.resource.data.invitationStatus == 'accepted'
+              && getAfter(/databases/$(database)/documents/brewCollaborations/$(id)).data.participantIds.hasAny([request.auth.uid])
+              && request.resource.data.joinedAt == request.time)
+            || (resource.data.invitationStatus == 'invited'
+              && request.resource.data.invitationStatus == 'declined'
+              && !getAfter(/databases/$(database)/documents/brewCollaborations/$(id)).data.participantIds.hasAny([request.auth.uid]))
+            || (resource.data.invitationStatus in ['accepted','completed']
+              && request.resource.data.invitationStatus in ['accepted','completed']
+              && getAfter(/databases/$(database)/documents/brewCollaborations/$(id)).data.participantIds.hasAny([request.auth.uid])));
+        allow delete: if signedIn()
+          && get(/databases/$(database)/documents/brewCollaborations/$(id)).data.hostId == request.auth.uid
+          && resource.data.invitationStatus in ['invited','declined'];
+      }
+    }
+
+    match /follows/{id} {
+      allow get: if signedIn()
+        && ((!exists(/databases/$(database)/documents/follows/$(id)) && relationshipLookupId(id))
+          || (validFollowTarget(resource.data)
+            && !blockedEitherWay(request.auth.uid, resource.data.followerId)
+            && !blockedEitherWay(request.auth.uid, followTarget(resource.data))));
+      allow list: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['followerId','followingId','followedUserId','createdAt'])
+        && request.resource.data.followerId == request.auth.uid
+        && validFollowTarget(request.resource.data)
+        && id == request.auth.uid + '_' + followTarget(request.resource.data)
+        && request.resource.data.followerId != followTarget(request.resource.data)
+        && exists(/databases/$(database)/documents/users/$(followTarget(request.resource.data)))
+        && !blockedEitherWay(request.auth.uid, followTarget(request.resource.data))
+        && request.resource.data.createdAt == request.time;
+      allow delete: if relationshipLookupId(id)
+        && (!exists(/databases/$(database)/documents/follows/$(id))
+          || resource.data.followerId == request.auth.uid
+          || followTarget(resource.data) == request.auth.uid);
+      allow update: if false;
+    }
+    match /likes/{id} {
+      allow read: if true;
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid && id == request.auth.uid + '_' + request.resource.data.cafeLogId;
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+      allow update: if false;
+    }
+    match /comments/{id} {
+      allow read: if admin() || (resource.data.deletedAt == null
+        && commentTargetType(resource.data) is string
+        && commentTargetId(resource.data) is string
+        && canReadSocialTarget(commentTargetType(resource.data), commentTargetId(resource.data)));
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['userId','username','userDisplayName','cafeLogId','targetType','targetId','targetOwnerId','parentId','body','createdAt','updatedAt','deletedAt'])
+        && request.resource.data.userId == request.auth.uid
+        && commentTargetType(request.resource.data) in ['cafeLog','brewAttempt','recipe','brewCollaboration']
+        && commentTargetId(request.resource.data) is string
+        && (request.resource.data.get('cafeLogId', null) == null
+          || (commentTargetType(request.resource.data) == 'cafeLog'
+            && request.resource.data.cafeLogId == commentTargetId(request.resource.data)))
+        && canReadSocialTarget(commentTargetType(request.resource.data), commentTargetId(request.resource.data))
+        && (request.resource.data.get('targetOwnerId', null) == null
+          || request.resource.data.targetOwnerId == socialTargetOwner(commentTargetType(request.resource.data), commentTargetId(request.resource.data)))
+        && (request.resource.data.get('parentId', null) == null
+          || (exists(/databases/$(database)/documents/comments/$(request.resource.data.parentId))
+            && commentTargetType(get(/databases/$(database)/documents/comments/$(request.resource.data.parentId)).data) == commentTargetType(request.resource.data)
+            && commentTargetId(get(/databases/$(database)/documents/comments/$(request.resource.data.parentId)).data) == commentTargetId(request.resource.data)))
+        && request.resource.data.get('username', '') is string
+        && request.resource.data.get('username', '').size() <= 24
+        && request.resource.data.get('userDisplayName', '') is string
+        && request.resource.data.get('userDisplayName', '').size() <= 60
+        && stringBetween(request.resource.data.body, 1, 500)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.deletedAt == null
+        && rateLimitConsumed('comment', id);
+      allow update: if admin() || (signedIn()
+        && resource.data.userId == request.auth.uid
+        && unchanged('userId')
+        && unchangedOptional('cafeLogId')
+        && unchangedOptional('targetType')
+        && unchangedOptional('targetId')
+        && unchangedOptional('targetOwnerId')
+        && unchangedOptional('parentId')
+        && unchanged('createdAt')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['body','updatedAt','deletedAt'])
+        && request.resource.data.body is string
+        && request.resource.data.body.size() <= 500
+        && request.resource.data.updatedAt == request.time
+        && (request.resource.data.deletedAt == null || request.resource.data.deletedAt is timestamp));
+      allow delete: if signedIn() && (resource.data.userId == request.auth.uid || admin());
+    }
+    match /savedCoffees/{id} {
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid || admin());
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid && id == request.auth.uid + '_' + request.resource.data.coffeeId;
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+      allow update: if false;
+    }
+    match /savedCafeLogs/{id} {
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid && id == request.auth.uid + '_' + request.resource.data.cafeLogId;
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+      allow update: if false;
+    }
+    match /reports/{id} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['reporterUid','targetType','targetId','reason','description','status','createdAt','reviewedAt'])
+        && request.resource.data.reporterUid == request.auth.uid
+        && id == request.auth.uid + '_' + request.resource.data.targetType + '_' + request.resource.data.targetId
+        && request.resource.data.status == 'open'
+        && request.resource.data.targetType in ['user','cafeLog','brewAttempt','recipe','comment','coffee','brewCollaboration']
+        && request.resource.data.targetId is string
+        && ((request.resource.data.targetType in ['cafeLog','brewAttempt','recipe','brewCollaboration']
+            && socialTargetExists(request.resource.data.targetType, request.resource.data.targetId))
+          || (request.resource.data.targetType == 'user'
+            && exists(/databases/$(database)/documents/users/$(request.resource.data.targetId)))
+          || (request.resource.data.targetType == 'comment'
+            && exists(/databases/$(database)/documents/comments/$(request.resource.data.targetId)))
+          || (request.resource.data.targetType == 'coffee'
+            && exists(/databases/$(database)/documents/coffees/$(request.resource.data.targetId))))
+        && stringBetween(request.resource.data.reason, 1, 120)
+        && request.resource.data.get('description', '') is string
+        && request.resource.data.get('description', '').size() <= 1000
+        && request.resource.data.get('reviewedAt', null) == null
+        && request.resource.data.createdAt == request.time;
+      allow read: if admin() || (signedIn() && resource.data.reporterUid == request.auth.uid);
+      allow update, delete: if admin();
+    }
+    match /admins/{uid} {
+      allow read: if owner(uid) || admin();
+      allow write: if false;
+    }
+    match /moderationEvents/{id} {
+      allow read, create: if admin();
+      allow update, delete: if false;
+    }
+    match /systemRecipes/{id} {
+      allow read: if true;
+      allow write: if false; // System recipes are seeded via Admin SDK
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

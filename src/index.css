@@ -1,0 +1,246 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color: #151515;
+  background: #FAFAF7;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+html {
+  scroll-behavior: smooth;
+}
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background-color: #FAFAF7;
+  color: #151515;
+  letter-spacing: -.01em;
+}
+button, a, input, textarea, select {
+  -webkit-tap-highlight-color: transparent;
+}
+button {
+  cursor: pointer;
+}
+.font-display {
+  letter-spacing: -.045em;
+}
+.dark {
+  color-scheme: dark;
+}
+.dark body {
+  color: #FAFAF7;
+  background-color: #121212;
+}
+.dark .bg-warm, .dark .bg-white, .dark .bg-white\/70, .dark .bg-warm\/95 {
+  background-color: #1A1A18;
+}
+.dark .text-ink, .dark .text-espresso {
+  color: #FAFAF7;
+}
+.dark .text-soft {
+  color: #A1A19B;
+}
+.dark .text-caramel {
+  color: #E2A677;
+}
+.dark .text-leaf {
+  color: #8AC294;
+}
+.dark .bg-cream {
+  background-color: #242422;
+}
+.dark .bg-mint {
+  background-color: #1E2822;
+}
+.dark .border-espresso\/10, .dark .border-espresso\/15 {
+  border-color: rgba(255,255,255,.08);
+}
+.dark input, .dark textarea, .dark select {
+  background: #181816;
+  color: #fff;
+  border-color: rgba(255,255,255,.15);
+}
+::selection {
+  background: #45654B;
+  color: #fff;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+  }
+}
+
+/* ── Scroll reveal ── */
+.reveal {
+  opacity: 0;
+  transform: translateY(20px);
+  transition: opacity .6s cubic-bezier(.16,1,.3,1), transform .6s cubic-bezier(.16,1,.3,1);
+}
+.reveal.visible {
+  opacity: 1;
+  transform: none;
+}
+
+/* ── Glass layers ── */
+.glass {
+  background: rgba(250,250,247,.65);
+  backdrop-filter: blur(16px) saturate(1.8);
+  -webkit-backdrop-filter: blur(16px) saturate(1.8);
+}
+.dark .glass {
+  background: rgba(28,28,25,.7);
+}
+
+/* ── Code block accent ── */
+.code-block {
+  position: relative;
+  overflow: hidden;
+}
+.code-block::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: linear-gradient(180deg, #8A5A35, #45654B);
+  border-radius: 0 3px 3px 0;
+}
+
+/* ── Frosted header line ── */
+.header-glow {
+  position: relative;
+}
+.header-glow::after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  left: 10%;
+  right: 10%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(138,90,53,.3), transparent);
+}
+
+/* ── Card hover glow ── */
+.card-glow {
+  position: relative;
+}
+.card-glow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0;
+  transition: opacity .4s ease;
+  background: radial-gradient(600px circle at var(--mouse-x, 50%) var(--mouse-y, 50%), rgba(138,90,53,.06), transparent 40%);
+  pointer-events: none;
+}
+.card-glow:hover::after {
+  opacity: 1;
+}
+
+/* ── Smooth scrollbar ── */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(21,21,21,.15);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(21,21,21,.25);
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255,255,255,.12);
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255,255,255,.2);
+}
+
+/* ── Stagger children animation ── */
+.stagger > * {
+  opacity: 0;
+  animation: stagger-in .5s cubic-bezier(.16,1,.3,1) forwards;
+}
+.stagger > *:nth-child(1) { animation-delay: .05s }
+.stagger > *:nth-child(2) { animation-delay: .1s }
+.stagger > *:nth-child(3) { animation-delay: .15s }
+.stagger > *:nth-child(4) { animation-delay: .2s }
+.stagger > *:nth-child(5) { animation-delay: .25s }
+.stagger > *:nth-child(6) { animation-delay: .3s }
+.stagger > *:nth-child(7) { animation-delay: .35s }
+.stagger > *:nth-child(8) { animation-delay: .4s }
+
+@keyframes stagger-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ── Shimmer loading skeleton ── */
+.skeleton {
+  background: linear-gradient(90deg, rgba(21,21,21,.06) 25%, rgba(21,21,21,.1) 50%, rgba(21,21,21,.06) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+}
+.dark .skeleton {
+  background: linear-gradient(90deg, rgba(255,255,255,.04) 25%, rgba(255,255,255,.08) 50%, rgba(255,255,255,.04) 75%);
+  background-size: 200% 100%;
+}
+
+@keyframes shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+/* ── Monospace override when Brew++ is active ── */
+.font-mono-active {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+}
+.font-mono-active h1,
+.font-mono-active h2,
+.font-mono-active h3,
+.font-mono-active h4,
+.font-mono-active h5,
+.font-mono-active h6,
+.font-mono-active button,
+.font-mono-active select,
+.font-mono-active input,
+.font-mono-active textarea,
+.font-mono-active a,
+.font-mono-active span,
+.font-mono-active .font-sans,
+.font-mono-active .font-display {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace !important;
+}
+
+/* ── Brew++ Layout & Visual Polish overrides ── */
+.overflow-wrap-anywhere {
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+}
+
+html.language-brewpp .landing-grid {
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 1024px) {
+  html.language-brewpp .landing-grid {
+    grid-template-columns: minmax(0, 1.05fr) minmax(320px, 0.95fr) !important;
+    gap: 4.5rem !important;
+    align-items: center !important;
+  }
+  html.language-brewpp h1 {
+    font-size: clamp(2.5rem, 5.8vw, 5rem) !important;
+    line-height: 0.95 !important;
+    letter-spacing: -0.04em !important;
+  }
+}

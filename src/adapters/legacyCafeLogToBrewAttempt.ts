@@ -1,0 +1,58 @@
+import type { BrewAttempt, CafeLog } from '@/types'
+
+const optionalText = (value?: string | null) => value?.trim() || undefined
+const optionalNumber = (value?: number | null) =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+
+export function legacyCafeLogToBrewAttempt(log: CafeLog): BrewAttempt {
+  return {
+    id: log.id,
+    userId: log.userId,
+    coffeeId: log.coffeeId,
+    ...(log.activeBagId ? { activeBagId: log.activeBagId } : {}),
+    ...(log.parentCafeLogId ? { parentAttemptId: log.parentCafeLogId } : {}),
+    ...(log.rootCafeLogId ? { rootAttemptId: log.rootCafeLogId } : {}),
+    ...(log.experimentId ? { experimentId: log.experimentId } : {}),
+    method: log.method,
+    ...(optionalNumber(log.coffeeDose) !== undefined ? { coffeeDoseGrams: log.coffeeDose } : {}),
+    ...(optionalNumber(log.waterAmount) !== undefined ? { waterInputGrams: log.waterAmount } : {}),
+    ...(optionalNumber(log.ratio) !== undefined ? { ratioWaterPerCoffee: log.ratio } : {}),
+    ...(optionalNumber(log.temperature) !== undefined ? { waterTemperatureC: log.temperature } : {}),
+    ...(optionalNumber(log.brewTimeSeconds) !== undefined ? { brewTimeSeconds: log.brewTimeSeconds } : {}),
+    ...(optionalText(log.grinder) ? { grinderBrand: optionalText(log.grinder) } : {}),
+    ...(optionalText(log.grindSetting) ? { grindSettingRaw: optionalText(log.grindSetting) } : {}),
+    ...(optionalText(log.filterType) ? { filterModel: optionalText(log.filterType) } : {}),
+    ...(optionalText(log.waterDescription) ? { waterSource: optionalText(log.waterDescription) } : {}),
+    ...(optionalText(log.agitation) ? { agitation: optionalText(log.agitation) } : {}),
+    overallPreference: log.overallRating,
+    recipeRating: log.recipeRating,
+    coffeeRating: log.coffeeRating,
+    ...(log.recipeId ? { recipeId: log.recipeId } : {}),
+    ...(log.recipeVersionId ? { recipeVersionId: log.recipeVersionId } : {}),
+    repurchase: log.repurchase,
+    sweetness: log.sweetness,
+    acidity: log.acidity,
+    body: log.body,
+    balance: log.balance,
+    cleanliness: log.cleanliness,
+    aftertaste: log.aftertaste,
+    aroma: log.aroma,
+    intensity: log.intensity,
+    fermentation: log.fermentation,
+    complexity: log.complexity,
+    uniformity: log.uniformity,
+    flavorFamilies: [...log.flavorFamilies],
+    descriptors: [...log.descriptors],
+    defects: [...(log.defects ?? [])],
+    ...(optionalText(log.personalNotes) ? { personalNotes: optionalText(log.personalNotes) } : {}),
+    visibility: log.visibility,
+    status: log.status === 'draft' ? 'draft' : 'published',
+    source: 'legacy',
+    dataOrigin: 'legacy',
+    dataCompleteness: 'basic',
+    legacyCafeLogId: log.id,
+    schemaVersion: 1,
+    ...(log.createdAt ? { createdAt: log.createdAt } : {}),
+    ...(log.updatedAt ? { updatedAt: log.updatedAt } : {}),
+  }
+}

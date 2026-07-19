@@ -1,0 +1,68 @@
+# Dependencies and generated output
+node_modules/
+**/node_modules/
+dist/
+functions/lib/
+coverage/
+test-results/
+playwright-report/
+blob-report/
+
+# Local Firebase state and emulator exports
+.firebase/
+.firebase-data/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+
+# Local environment and secrets (examples are intentionally public)
+.env
+.env.*
+!.env.example
+.secret.local
+functions/.env
+functions/.env.*
+functions/.secret.local
+!functions/.secret.local.example
+*-adminsdk-*.json
+*service-account*.json
+*serviceAccount*.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs, caches, temporary files, and local tools
+*.log
+*.tmp
+*.temp
+*.cache
+.cache/
+.turbo/
+.vite/
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Private or generated local media/data
+uploads/
+tmp-uploads/
+private-uploads/
+emulator-data/
+*.bak
+*.backup
+*.zip
+*.tar
+*.tar.gz
+
+# Superseded local prototypes and one-off prompt/generator artifacts
+worker/
+past_prompt.json
+recipes_raw.txt
+recipes_parsed.json
+fix_recipes.py
+generate_recipes.py
+generate_ts.py
+parse_recipes.py
