@@ -10,6 +10,8 @@ brew.it.again() is a version-control and experimentation platform for specialty-
 **Live application:** https://brewitagain.web.app
 **OpenAI Build Week track:** Apps for Your Life
 
+**Security:** [responsible disclosure](SECURITY.md) · **Privacy:** [data handling and visibility](PRIVACY.md)
+
 ## Overview
 
 Coffee enthusiasts regularly change beans, grinders, methods, temperatures, ratios, and techniques. Ordinary recipe notes record the latest instructions but often lose the relationship between a change and its result.
@@ -178,6 +180,8 @@ npm run seed:emulator
 
 `VITE_FIREBASE_*` values are public Firebase client configuration. They identify the Web app and are expected in the browser bundle; authorization is enforced by Authentication and Security Rules.
 
+The production Firebase browser key must remain restricted to Firebase APIs and approved Hosting/development origins. Moving this public configuration to an environment variable does not make it secret because Vite embeds it in the browser bundle.
+
 `OPENAI_API_KEY` is a server-only secret. Set it for production Functions with:
 
 ```bash
@@ -234,6 +238,8 @@ firebase deploy --only hosting:brewitagain --project your-firebase-project-id
 
 The Callable export is `analyzeCoffeePhoto`; its configured region is `southamerica-west1`.
 
+The Firebase Callable and Secret Manager require a billing-enabled Firebase project. Do not expose the feature publicly until its backend is deployed, the secret is configured server-side, and an unauthenticated request is rejected.
+
 ## Security and privacy
 
 - Authentication is required by the Callable and by the temporary Storage path.
@@ -241,6 +247,7 @@ The Callable export is `analyzeCoffeePhoto`; its configured region is `southamer
 - The browser and backend validate file type and size; the backend also verifies path ownership.
 - Temporary analysis objects are deleted by the Function and defensively by the client.
 - `OPENAI_API_KEY` remains server-side and all local secret files are ignored by Git.
+- The Firebase Web API key is public client configuration, restricted by API and HTTP-referrer allowlists; it does not authorize access to user data.
 - Requests send only the prepared image and output language; `store: false` is set on the OpenAI request.
 - Private photos, emulator data, service-account credentials, and user exports must never be committed.
 - AI output requires explicit human confirmation. Background removal is not currently implemented.

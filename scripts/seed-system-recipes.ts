@@ -1,4 +1,5 @@
-import * as admin from 'firebase-admin'
+import { getApps, initializeApp } from 'firebase-admin/app'
+import { FieldValue, getFirestore } from 'firebase-admin/firestore'
 import { systemRecipes, validateSystemRecipes } from '../src/data/systemRecipes'
 
 // Ensure we are in a safe environment or explicitly allowing production
@@ -21,16 +22,16 @@ try {
 }
 
 // Initialize Admin SDK if not already initialized
-if (!admin.apps.length) {
+if (!getApps().length) {
   if (isEmulator) {
-    admin.initializeApp({ projectId: 'demo-cafelog' })
+    initializeApp({ projectId: 'demo-cafelog' })
   } else {
     // Requires GOOGLE_APPLICATION_CREDENTIALS in env
-    admin.initializeApp()
+    initializeApp()
   }
 }
 
-const db = admin.firestore()
+const db = getFirestore()
 
 async function seed() {
   console.log('🌱 Starting seed process for systemRecipes...')
@@ -44,8 +45,8 @@ async function seed() {
     // Add timestamps
     const docData = {
       ...recipe,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     }
 
     // Idempotent write using set()
